@@ -1,4 +1,4 @@
-#include "../transformer.h"
+#include "../../transformer.hpp"
 
 #include <cstdlib>
 #include <iostream>
@@ -73,8 +73,9 @@ struct Workspace {
 
 struct Model {
     CharacterEmbedding embedding{128, 16};
-    EncoderStack encoder{16, 20};
+    EncoderStack encoder;
     LinearClassifier classifier{16, 2};
+    explicit Model(std::size_t heads = 1) : encoder(16, 20, heads) {}
 
     double loss(const std::string& word, std::size_t target, Workspace& work) const {
         embedding.forwardWithClassificationToken(word, work.encoder.first.input);
@@ -126,6 +127,10 @@ struct Snapshot {
         for (int layer = 0; layer < 2; ++layer) {
             require(tokens.at(cursor++) == "ENCODER", "encoder section");
             for (int i = 0; i < 5; ++i) block(true);
+            if (tokens.at(cursor) == "ATTENTION_OUTPUT") {
+                ++cursor;
+                block(true);
+            }
             for (int i = 0; i < 4; ++i) block(false);
         }
         require(tokens.at(cursor++) == "CLASSIFIER", "classifier section");
@@ -145,8 +150,8 @@ struct Snapshot {
     }
 };
 
-void testGradients() {
-    Model model;
+void testGradients(std::size_t heads) {
+    Model model(heads);
     Workspace work;
     const Snapshot before(model.save());
     const std::string word = "mamma"; // Repeated characters must accumulate gradients.
@@ -155,18 +160,18 @@ void testGradients() {
     const Snapshot after(model.save());
     require(before.slots.size() == after.slots.size(), "parameter count changed");
     for (std::size_t parameter = 0; parameter < before.slots.size(); ++parameter) {
-        Model plus, minus;
+        Model plus(heads), minus(heads);
         plus.load(before.perturbed(parameter, epsilon));
         minus.load(before.perturbed(parameter, -epsilon));
         const double numerical = (plus.loss(word, 1, work) - minus.loss(word, 1, work)) / (2 * epsilon);
         const double analytical = (before.value(parameter) - after.value(parameter)) / rate;
         close(analytical, numerical, 2e-5);
     }
-    std::cout << "Gradient check: " << before.slots.size() << " parameters OK\n";
+    std::cout << "Gradient check (heads=" << heads << "): " << before.slots.size() << " parameters OK\n";
 }
 
-void testBufferReuse() {
-    Model model;
+void testBufferReuse(std::size_t heads) {
+    Model model(heads);
     Workspace work;
     const std::vector<std::string> words = {"a", "mamma", "zz", "lunghezzavariabile"};
     model.train(words.back(), 1, Scalar(0.001), work);
@@ -178,17 +183,23 @@ void testBufferReuse() {
     countAllocations = false;
     require(allocations == previous, "training allocated after warmup");
     const auto saved = model.save();
-    Model loaded;
+    Model loaded(heads);
     loaded.load(saved);
     close(loaded.loss("mamma", 1, work), model.loss("mamma", 1, work));
-    std::cout << "Buffer reuse: zero allocations after warmup; checkpoint round-trip OK\n";
+    std::cout << "Buffer reuse (heads=" << heads << "): zero allocations after warmup; checkpoint round-trip OK\n";
 }
 
 int main() {
     try {
         testProducts();
-        testGradients();
-        testBufferReuse();
+        for (std::size_t heads : {1, 2}) {
+            testGradients(heads);
+            testBufferReuse(heads);
+        }
+        bool rejected = false;
+        try { Encoder invalid(16, 20, 3); }
+        catch (const std::invalid_argument&) { rejected = true; }
+        require(rejected, "non-divisible heads accepted");
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
         return 1;

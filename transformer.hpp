@@ -10,6 +10,7 @@
 #include <limits>
 #include <ostream>
 #include <random>
+#include <stdexcept>
 #include <string>
 #include <utility>
 #include <vector>
@@ -419,6 +420,7 @@ private:
 
 struct EncoderCache {
     Matrix input, query, key, value, attentionProbabilities;
+    Matrix attentionConcatenated;
     Matrix attentionNormalized, normalizedAttention, feedForward;
     Matrix outputNormalized, output, residual;
     std::vector<Scalar> attentionInverseStd, outputInverseStd;
@@ -427,22 +429,35 @@ struct EncoderCache {
 struct EncoderGradients {
     Matrix outputResidual, normalizedAttention, feedForward, input;
     Matrix scores, query, key, value;
-    Matrix Wq, Wk, Wv, W1, W2;
+    Matrix Wq, Wk, Wv, W1, W2, Wo, attentionConcatenated;
     std::vector<Scalar> gammaAttention, betaAttention, gammaOutput, betaOutput;
 };
 
 class Encoder {
 public:
-    Encoder(std::size_t modelSize, std::size_t feedForwardSize)
+    Encoder(std::size_t modelSize, std::size_t feedForwardSize, std::size_t heads = 1)
         : gammaAttention_(modelSize, Scalar(1)), betaAttention_(modelSize, Scalar(0)),
           gammaOutput_(modelSize, Scalar(1)), betaOutput_(modelSize, Scalar(0)),
-          attentionScale_(Scalar(1) / std::sqrt(static_cast<Scalar>(modelSize))) {
+          attentionScale_(Scalar(1) / std::sqrt(static_cast<Scalar>(modelSize))),
+          heads_(heads) {
+        if (heads == 0 || modelSize == 0 || modelSize % heads != 0) {
+            throw std::invalid_argument("d_model deve essere divisibile per il numero di head");
+        }
+        attentionScale_ = Scalar(1) / std::sqrt(static_cast<Scalar>(modelSize / heads));
         std::mt19937 generator(42);
         Wq = makeWeights(modelSize, modelSize, generator);
         Wk = makeWeights(modelSize, modelSize, generator);
         Wv = makeWeights(modelSize, modelSize, generator);
         W1 = makeWeights(modelSize, feedForwardSize, generator);
         W2 = makeWeights(feedForwardSize, modelSize, generator);
+        if (heads_ > 1) {
+            // Identity starts with the concatenation unchanged. Q/K/V and
+            // FFN initial weights remain identical to the single-head baseline.
+            Wo.resize(modelSize, modelSize);
+            Wo.zero();
+            for (std::size_t i = 0; i < modelSize; ++i) Wo[i][i] = Scalar(1);
+            velocityWo_.resize(modelSize, modelSize);
+        }
         velocityWq_.resize(modelSize, modelSize);
         velocityWk_.resize(modelSize, modelSize);
         velocityWv_.resize(modelSize, modelSize);
@@ -459,12 +474,39 @@ public:
         matmul(cache.input, Wq, cache.query);
         matmul(cache.input, Wk, cache.key);
         matmul(cache.input, Wv, cache.value);
-        matmulRightTranspose(cache.query, cache.key, cache.attentionProbabilities);
-        for (Scalar& score : cache.attentionProbabilities.values) score *= attentionScale_;
-        for (std::size_t row = 0; row < cache.input.rows(); ++row) {
-            softmaxInPlace(cache.attentionProbabilities[row], cache.input.rows());
+        if (heads_ == 1) {
+            // Preserve the original arithmetic order for legacy single-head runs.
+            matmulRightTranspose(cache.query, cache.key, cache.attentionProbabilities);
+            for (Scalar& score : cache.attentionProbabilities.values) score *= attentionScale_;
+            for (std::size_t row = 0; row < cache.input.rows(); ++row) {
+                softmaxInPlace(cache.attentionProbabilities[row], cache.input.rows());
+            }
+            matmul(cache.attentionProbabilities, cache.value, cache.residual);
+        } else {
+            const std::size_t n = cache.input.rows(), d = cache.input.cols();
+            const std::size_t width = d / heads_;
+            cache.attentionProbabilities.resize(heads_ * n, n);
+            cache.attentionConcatenated.resize(n, d);
+            cache.attentionConcatenated.zero();
+            for (std::size_t h = 0; h < heads_; ++h) {
+                const std::size_t offset = h * width;
+                for (std::size_t i = 0; i < n; ++i) {
+                    Scalar* probabilities = cache.attentionProbabilities[h * n + i];
+                    for (std::size_t j = 0; j < n; ++j) {
+                        Scalar dot = 0;
+                        for (std::size_t k = 0; k < width; ++k)
+                            dot += cache.query[i][offset + k] * cache.key[j][offset + k];
+                        probabilities[j] = dot * attentionScale_;
+                    }
+                    softmaxInPlace(probabilities, n);
+                    for (std::size_t j = 0; j < n; ++j)
+                        for (std::size_t k = 0; k < width; ++k)
+                            cache.attentionConcatenated[i][offset + k] +=
+                                probabilities[j] * cache.value[j][offset + k];
+                }
+            }
+            matmul(cache.attentionConcatenated, Wo, cache.residual);
         }
-        matmul(cache.attentionProbabilities, cache.value, cache.residual);
         addInPlace(cache.residual, cache.input);
         layerNorm(cache.residual, gammaAttention_, betaAttention_, cache.attentionNormalized,
                   cache.attentionInverseStd, cache.normalizedAttention);
@@ -495,21 +537,57 @@ public:
                           g.normalizedAttention, gammaAttention_, g.input,
                           g.gammaAttention, g.betaAttention);
 
-        matmulRightTranspose(g.input, cache.value, g.scores);
-        matmulLeftTranspose(cache.attentionProbabilities, g.input, g.value);
-        for (std::size_t row = 0; row < g.scores.rows(); ++row) {
-            Scalar dot = 0;
-            for (std::size_t column = 0; column < g.scores.cols(); ++column) {
-                dot += g.scores[row][column] * cache.attentionProbabilities[row][column];
+        if (heads_ == 1) {
+            matmulRightTranspose(g.input, cache.value, g.scores);
+            matmulLeftTranspose(cache.attentionProbabilities, g.input, g.value);
+            for (std::size_t row = 0; row < g.scores.rows(); ++row) {
+                Scalar dot = 0;
+                for (std::size_t column = 0; column < g.scores.cols(); ++column) {
+                    dot += g.scores[row][column] * cache.attentionProbabilities[row][column];
+                }
+                for (std::size_t column = 0; column < g.scores.cols(); ++column) {
+                    g.scores[row][column] = attentionScale_
+                        * cache.attentionProbabilities[row][column]
+                        * (g.scores[row][column] - dot);
+                }
             }
-            for (std::size_t column = 0; column < g.scores.cols(); ++column) {
-                g.scores[row][column] = attentionScale_
-                    * cache.attentionProbabilities[row][column]
-                    * (g.scores[row][column] - dot);
+            matmul(g.scores, cache.key, g.query);
+            matmulLeftTranspose(g.scores, cache.query, g.key);
+        } else {
+            const std::size_t n = cache.input.rows(), d = cache.input.cols();
+            const std::size_t width = d / heads_;
+            matmulLeftTranspose(cache.attentionConcatenated, g.input, g.Wo);
+            matmulRightTranspose(g.input, Wo, g.attentionConcatenated);
+            g.scores.resize(heads_ * n, n);
+            g.query.resize(n, d); g.query.zero();
+            g.key.resize(n, d); g.key.zero();
+            g.value.resize(n, d); g.value.zero();
+            for (std::size_t h = 0; h < heads_; ++h) {
+                const std::size_t offset = h * width;
+                for (std::size_t i = 0; i < n; ++i) {
+                    const Scalar* probabilities = cache.attentionProbabilities[h * n + i];
+                    Scalar* scores = g.scores[h * n + i];
+                    Scalar dot = 0;
+                    for (std::size_t j = 0; j < n; ++j) {
+                        scores[j] = 0;
+                        for (std::size_t k = 0; k < width; ++k) {
+                            scores[j] += g.attentionConcatenated[i][offset + k]
+                                       * cache.value[j][offset + k];
+                            g.value[j][offset + k] += probabilities[j]
+                                       * g.attentionConcatenated[i][offset + k];
+                        }
+                        dot += scores[j] * probabilities[j];
+                    }
+                    for (std::size_t j = 0; j < n; ++j) {
+                        scores[j] = attentionScale_ * probabilities[j] * (scores[j] - dot);
+                        for (std::size_t k = 0; k < width; ++k) {
+                            g.query[i][offset + k] += scores[j] * cache.key[j][offset + k];
+                            g.key[j][offset + k] += scores[j] * cache.query[i][offset + k];
+                        }
+                    }
+                }
             }
         }
-        matmul(g.scores, cache.key, g.query);
-        matmulLeftTranspose(g.scores, cache.query, g.key);
         matmulLeftTranspose(cache.input, g.query, g.Wq);
         matmulLeftTranspose(cache.input, g.key, g.Wk);
         matmulLeftTranspose(cache.input, g.value, g.Wv);
@@ -521,6 +599,7 @@ public:
         subtractWithMomentum(Wq, velocityWq_, g.Wq, learningRate, momentumCoefficient);
         subtractWithMomentum(Wk, velocityWk_, g.Wk, learningRate, momentumCoefficient);
         subtractWithMomentum(Wv, velocityWv_, g.Wv, learningRate, momentumCoefficient);
+        if (heads_ > 1) subtractWithMomentum(Wo, velocityWo_, g.Wo, learningRate, momentumCoefficient);
         subtractWithMomentum(W1, velocityW1_, g.W1, learningRate, momentumCoefficient);
         subtractWithMomentum(W2, velocityW2_, g.W2, learningRate, momentumCoefficient);
         subtractWithMomentum(gammaAttention_, velocityGammaAttention_,
@@ -538,6 +617,10 @@ public:
         output << "ENCODER\n";
         writeMatrix(output, Wq); writeMatrix(output, Wk); writeMatrix(output, Wv);
         writeMatrix(output, W1); writeMatrix(output, W2);
+        if (heads_ > 1) {
+            output << "ATTENTION_OUTPUT\n";
+            writeMatrix(output, Wo);
+        }
         writeVector(output, gammaAttention_); writeVector(output, betaAttention_);
         writeVector(output, gammaOutput_); writeVector(output, betaOutput_);
         return output.good();
@@ -548,7 +631,10 @@ public:
         if (!(input >> section) || section != "ENCODER" ||
             !readMatrix(input, loaded.Wq) || !readMatrix(input, loaded.Wk) ||
             !readMatrix(input, loaded.Wv) || !readMatrix(input, loaded.W1) ||
-            !readMatrix(input, loaded.W2) || !readVector(input, loaded.gammaAttention_) ||
+            !readMatrix(input, loaded.W2)) return false;
+        if (heads_ > 1 && (!(input >> section) || section != "ATTENTION_OUTPUT" ||
+                           !readMatrix(input, loaded.Wo))) return false;
+        if (!readVector(input, loaded.gammaAttention_) ||
             !readVector(input, loaded.betaAttention_) || !readVector(input, loaded.gammaOutput_) ||
             !readVector(input, loaded.betaOutput_)) return false;
         if (hasRelativePositionBias) {
@@ -563,6 +649,10 @@ public:
         writeMatrix(output, velocityWq_); writeMatrix(output, velocityWk_);
         writeMatrix(output, velocityWv_); writeMatrix(output, velocityW1_);
         writeMatrix(output, velocityW2_);
+        if (heads_ > 1) {
+            output << "ATTENTION_OUTPUT_MOMENTUM\n";
+            writeMatrix(output, velocityWo_);
+        }
         writeVector(output, velocityGammaAttention_);
         writeVector(output, velocityBetaAttention_);
         writeVector(output, velocityGammaOutput_);
@@ -575,8 +665,10 @@ public:
         if (!(input >> section) || section != "MOMENTUM_ENCODER" ||
             !readMatrix(input, loaded.velocityWq_) || !readMatrix(input, loaded.velocityWk_) ||
             !readMatrix(input, loaded.velocityWv_) || !readMatrix(input, loaded.velocityW1_) ||
-            !readMatrix(input, loaded.velocityW2_) ||
-            !readVector(input, loaded.velocityGammaAttention_) ||
+            !readMatrix(input, loaded.velocityW2_)) return false;
+        if (heads_ > 1 && (!(input >> section) || section != "ATTENTION_OUTPUT_MOMENTUM" ||
+                           !readMatrix(input, loaded.velocityWo_))) return false;
+        if (!readVector(input, loaded.velocityGammaAttention_) ||
             !readVector(input, loaded.velocityBetaAttention_) ||
             !readVector(input, loaded.velocityGammaOutput_) ||
             !readVector(input, loaded.velocityBetaOutput_)) return false;
@@ -589,6 +681,7 @@ public:
     }
     void resetMomentum() {
         velocityWq_.zero(); velocityWk_.zero(); velocityWv_.zero();
+        velocityWo_.zero();
         velocityW1_.zero(); velocityW2_.zero();
         std::fill(velocityGammaAttention_.begin(), velocityGammaAttention_.end(), Scalar(0));
         std::fill(velocityBetaAttention_.begin(), velocityBetaAttention_.end(), Scalar(0));
@@ -596,14 +689,16 @@ public:
         std::fill(velocityBetaOutput_.begin(), velocityBetaOutput_.end(), Scalar(0));
     }
 
-    Matrix Wq, Wk, Wv, W1, W2;
+    std::size_t heads() const { return heads_; }
+    Matrix Wq, Wk, Wv, W1, W2, Wo;
 
 private:
     std::vector<Scalar> gammaAttention_, betaAttention_, gammaOutput_, betaOutput_;
-    Matrix velocityWq_, velocityWk_, velocityWv_, velocityW1_, velocityW2_;
+    Matrix velocityWq_, velocityWk_, velocityWv_, velocityW1_, velocityW2_, velocityWo_;
     std::vector<Scalar> velocityGammaAttention_, velocityBetaAttention_;
     std::vector<Scalar> velocityGammaOutput_, velocityBetaOutput_;
     Scalar attentionScale_;
+    std::size_t heads_;
 };
 
 struct EncoderStackCache {
@@ -618,9 +713,9 @@ struct EncoderStackGradients {
 
 class EncoderStack {
 public:
-    EncoderStack(std::size_t modelSize, std::size_t feedForwardSize)
-        : first_(modelSize, feedForwardSize),
-          second_(modelSize, feedForwardSize) {}
+    EncoderStack(std::size_t modelSize, std::size_t feedForwardSize, std::size_t heads = 1)
+        : first_(modelSize, feedForwardSize, heads),
+          second_(modelSize, feedForwardSize, heads) {}
 
     const Matrix& forward(EncoderStackCache& cache) const {
         first_.forward(cache.first);
@@ -638,6 +733,8 @@ public:
     }
 
     std::size_t modelSize() const { return first_.Wq.rows(); }
+    std::size_t feedForwardSize() const { return first_.W1.cols(); }
+    std::size_t heads() const { return first_.heads(); }
 
     bool save(std::ostream& output) const {
         output << "ENCODER_STACK\n";

@@ -12,12 +12,15 @@
         --quiet
 */
 
-#include "transformer.h"
+#include "transformer.hpp"
 
 #include <chrono>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <numeric>
+#include <unordered_map>
+#include <unordered_set>
 #include <utility>
 
 struct Sample {
@@ -142,8 +145,10 @@ bool saveModel(const std::string& path,
     if (!output) {
         return false;
     }
-    output << "MINI_TRANSFORMER_CHAR_ENCODER_V13\n";
+    output << (encoder.heads() == 1 ? "MINI_TRANSFORMER_CHAR_ENCODER_V13\n"
+                                  : "MINI_TRANSFORMER_CHAR_ENCODER_V15\n");
     writeMetadata(output, metadata);
+    if (encoder.heads() != 1) output << "ATTENTION_HEADS " << encoder.heads() << '\n';
     if (!embedding.save(output) || !encoder.save(output) || !classifier.save(output) ||
         !embedding.saveMomentum(output) || !encoder.saveMomentum(output) ||
         !classifier.saveMomentum(output)) return false;
@@ -166,7 +171,8 @@ bool loadModel(const std::string& path,
 
     std::string signature;
     if (!(input >> signature) ||
-        (signature != "MINI_TRANSFORMER_CHAR_ENCODER_V14" &&
+        (signature != "MINI_TRANSFORMER_CHAR_ENCODER_V15" &&
+         signature != "MINI_TRANSFORMER_CHAR_ENCODER_V14" &&
          signature != "MINI_TRANSFORMER_CHAR_ENCODER_V13" &&
          signature != "MINI_TRANSFORMER_CHAR_ENCODER_V12" &&
          signature != "MINI_TRANSFORMER_CHAR_ENCODER_V11" &&
@@ -182,7 +188,8 @@ bool loadModel(const std::string& path,
         return false;
     }
     metadata = ModelMetadata{};
-    if ((signature == "MINI_TRANSFORMER_CHAR_ENCODER_V14" ||
+    if ((signature == "MINI_TRANSFORMER_CHAR_ENCODER_V15" ||
+         signature == "MINI_TRANSFORMER_CHAR_ENCODER_V14" ||
          signature == "MINI_TRANSFORMER_CHAR_ENCODER_V13" ||
          signature == "MINI_TRANSFORMER_CHAR_ENCODER_V12" ||
          signature == "MINI_TRANSFORMER_CHAR_ENCODER_V11" ||
@@ -199,11 +206,21 @@ bool loadModel(const std::string& path,
     }
     const bool hasRelativePositionBias =
         signature == "MINI_TRANSFORMER_CHAR_ENCODER_V14";
+    std::size_t storedHeads = 1;
+    if (signature == "MINI_TRANSFORMER_CHAR_ENCODER_V15") {
+        std::string section;
+        if (!(input >> section >> storedHeads) || section != "ATTENTION_HEADS" ||
+            storedHeads < 2 || storedHeads > encoder.modelSize() ||
+            encoder.modelSize() % storedHeads != 0) return false;
+    }
+    if (encoder.heads() != storedHeads)
+        encoder = EncoderStack(encoder.modelSize(), encoder.feedForwardSize(), storedHeads);
     if (!embedding.load(input) || !encoder.load(input, hasRelativePositionBias) ||
         !classifier.load(input)) {
         return false;
     }
-    if (signature == "MINI_TRANSFORMER_CHAR_ENCODER_V14" ||
+    if (signature == "MINI_TRANSFORMER_CHAR_ENCODER_V15" ||
+        signature == "MINI_TRANSFORMER_CHAR_ENCODER_V14" ||
         signature == "MINI_TRANSFORMER_CHAR_ENCODER_V13" ||
         signature == "MINI_TRANSFORMER_CHAR_ENCODER_V12" ||
         signature == "MINI_TRANSFORMER_CHAR_ENCODER_V11" ||
@@ -230,9 +247,11 @@ void printUsage(const char* programName) {
               << " train [dataset1 dataset2 ...] [--validation file]\n"
               << "        [--epochs N] [--patience N] [--learning-rate X] [--momentum X]\n"
               << "        [--loss-threshold X] [--limit N] [--resume | --curriculum-resume]\n"
+              << "        [--heads N] [--model-dir directory]\n"
+              << "        [--shuffle-seed N] [--oversample file --oversample-factor N]\n"
               << "                                                    Addestra e salva il modello\n"
               << "  " << programName
-              << " predict [dataset] [--limit N] [--quiet]\n";
+              << " predict [dataset] [--limit N] [--quiet] [--model-dir directory]\n";
 }
 
 bool parsePositiveSize(const std::string& text, std::size_t& value) {
@@ -296,8 +315,9 @@ int main(int argc, char* argv[]) {
     }
 
     const std::string mode = argv[1];
-    const std::string bestModelPath = "models/transformer_model.txt";
-    const std::string latestModelPath = "models/transformer_model_latest.txt";
+    std::string modelDirectory = "models";
+    std::size_t attentionHeads = 1;
+    bool headsSpecified = false;
     const std::size_t defaultEpochs = 1000;
     std::size_t epochs = defaultEpochs;
     const std::size_t defaultPatience = 5;
@@ -312,13 +332,56 @@ int main(int argc, char* argv[]) {
     bool curriculumResume = false;
     bool quiet = false;
     std::size_t datasetLimit = 0;
+    std::string oversamplePath;
+    std::size_t oversampleFactor = 2;
+    bool factorSpecified = false;
+    bool shuffle = false;
+    std::size_t shuffleSeed = 20261018;
     std::vector<std::string> datasetPaths;
     std::vector<std::string> validationPaths;
 
     if (mode == "train") {
         for (int argument = 2; argument < argc; ++argument) {
             const std::string currentArgument = argv[argument];
-            if (currentArgument == "--epochs") {
+            if (currentArgument == "--oversample") {
+                if (!oversamplePath.empty() || argument + 1 >= argc ||
+                    std::string(argv[argument + 1]).empty() ||
+                    std::string(argv[argument + 1]).rfind("--", 0) == 0) {
+                    std::cerr << "Errore: --oversample richiede un solo file.\n";
+                    return 1;
+                }
+                oversamplePath = argv[++argument];
+                shuffle = true;
+            } else if (currentArgument == "--oversample-factor") {
+                if (argument + 1 >= argc || !parsePositiveSize(argv[argument + 1], oversampleFactor) ||
+                    oversampleFactor > 100) {
+                    std::cerr << "Errore: --oversample-factor richiede un intero da 1 a 100.\n";
+                    return 1;
+                }
+                factorSpecified = true;
+                ++argument;
+            } else if (currentArgument == "--shuffle-seed") {
+                if (argument + 1 >= argc || !parsePositiveSize(argv[argument + 1], shuffleSeed)) {
+                    std::cerr << "Errore: --shuffle-seed richiede un intero positivo.\n";
+                    return 1;
+                }
+                shuffle = true;
+                ++argument;
+            } else if (currentArgument == "--model-dir") {
+                if (argument + 1 >= argc || std::string(argv[argument + 1]).empty() ||
+                    std::string(argv[argument + 1]).rfind("--", 0) == 0) {
+                    std::cerr << "Errore: --model-dir richiede una directory.\n";
+                    return 1;
+                }
+                modelDirectory = argv[++argument];
+            } else if (currentArgument == "--heads") {
+                if (argument + 1 >= argc || !parsePositiveSize(argv[argument + 1], attentionHeads)) {
+                    std::cerr << "Errore: --heads richiede un intero positivo.\n";
+                    return 1;
+                }
+                headsSpecified = true;
+                ++argument;
+            } else if (currentArgument == "--epochs") {
                 if (argument + 1 >= argc ||
                     !parsePositiveSize(argv[argument + 1], epochs)) {
                     std::cerr << "Errore: --epochs richiede un intero positivo.\n";
@@ -389,10 +452,21 @@ int main(int argc, char* argv[]) {
             std::cerr << "Errore: --resume e --curriculum-resume sono alternativi.\n";
             return 1;
         }
+        if (factorSpecified && oversamplePath.empty()) {
+            std::cerr << "Errore: --oversample-factor richiede --oversample.\n";
+            return 1;
+        }
     } else {
         for (int argument = 2; argument < argc; ++argument) {
             const std::string currentArgument = argv[argument];
-            if (currentArgument == "--limit") {
+            if (currentArgument == "--model-dir") {
+                if (argument + 1 >= argc || std::string(argv[argument + 1]).empty() ||
+                    std::string(argv[argument + 1]).rfind("--", 0) == 0) {
+                    std::cerr << "Errore: --model-dir richiede una directory.\n";
+                    return 1;
+                }
+                modelDirectory = argv[++argument];
+            } else if (currentArgument == "--limit") {
                 if (argument + 1 >= argc ||
                     !parsePositiveSize(argv[argument + 1], datasetLimit)) {
                     std::cerr << "Errore: --limit richiede un intero positivo.\n";
@@ -413,11 +487,13 @@ int main(int argc, char* argv[]) {
         }
     }
 
+    const std::string bestModelPath = (std::filesystem::path(modelDirectory) / "transformer_model.txt").string();
+    const std::string latestModelPath = (std::filesystem::path(modelDirectory) / "transformer_model_latest.txt").string();
     if (mode == "train") {
         std::error_code error;
-        std::filesystem::create_directories("models", error);
+        std::filesystem::create_directories(modelDirectory, error);
         if (error) {
-            std::cerr << "Errore: impossibile creare models/: " << error.message() << '\n';
+            std::cerr << "Errore: impossibile creare " << modelDirectory << ": " << error.message() << '\n';
             return 1;
         }
     }
@@ -440,12 +516,44 @@ int main(int argc, char* argv[]) {
         }
     }
 
+    std::vector<std::size_t> epochIndices(dataset.size());
+    std::iota(epochIndices.begin(), epochIndices.end(), 0);
+    std::size_t selectedCount = 0;
+    if (!oversamplePath.empty()) {
+        std::vector<Sample> selected;
+        if (!loadDatasetFile(oversamplePath, selected)) {
+            std::cerr << "Errore: impossibile leggere il file --oversample.\n";
+            return 1;
+        }
+        std::unordered_map<std::string, std::vector<std::size_t>> positions;
+        for (std::size_t i = 0; i < dataset.size(); ++i) positions[dataset[i].word].push_back(i);
+        std::unordered_set<std::string> seen, validationWords;
+        for (const Sample& sample : validationDataset) validationWords.insert(sample.word);
+        for (const Sample& sample : selected) {
+            const auto found = positions.find(sample.word);
+            if (!seen.insert(sample.word).second || found == positions.end() ||
+                found->second.size() != 1 || dataset[found->second.front()].label != sample.label ||
+                validationWords.count(sample.word)) {
+                std::cerr << "Errore: ogni esempio --oversample deve essere unico, presente una sola "
+                             "volta nel training con la stessa label e assente dalla validation.\n";
+                return 1;
+            }
+            for (std::size_t repeat = 1; repeat < oversampleFactor; ++repeat)
+                epochIndices.push_back(found->second.front());
+        }
+        selectedCount = selected.size();
+    }
+
     constexpr std::size_t asciiVocabularySize = 128;
     constexpr std::size_t embeddingSize = 16;
     constexpr std::size_t feedForwardSize = 20;
+    if (attentionHeads > embeddingSize || embeddingSize % attentionHeads != 0) {
+        std::cerr << "Errore: --heads deve dividere d_model = " << embeddingSize << ".\n";
+        return 1;
+    }
 
     CharacterEmbedding embedding(asciiVocabularySize, embeddingSize);
-    EncoderStack encoder(embeddingSize, feedForwardSize);
+    EncoderStack encoder(embeddingSize, feedForwardSize, attentionHeads);
     LinearClassifier classifier(embeddingSize, 2);
     ModelMetadata latestMetadata;
 
@@ -463,11 +571,16 @@ int main(int argc, char* argv[]) {
         return 1;
     }
     if (curriculumResume) {
+        const std::size_t latestHeads = encoder.heads();
         ModelMetadata previousBestMetadata;
         if (!loadModel(
                 bestModelPath, embedding, encoder, classifier, previousBestMetadata)) {
             std::cerr << "Errore: impossibile caricare " << bestModelPath
                       << " per iniziare il curriculum. Eseguire prima una run con validation.\n";
+            return 1;
+        }
+        if (encoder.heads() != latestHeads) {
+            std::cerr << "Errore: modello migliore e ultimo hanno numeri di head diversi.\n";
             return 1;
         }
         embedding.resetMomentum();
@@ -479,8 +592,20 @@ int main(int argc, char* argv[]) {
                   << latestMetadata.completedEpochs << "). Storico validation, "
                      "patience e Momentum azzerati.\n";
     }
+    if (continueFromLatest && headsSpecified && encoder.heads() != attentionHeads) {
+        std::cerr << "Errore: --heads non coincide con il checkpoint; iniziare una nuova run.\n";
+        return 1;
+    }
 
     if (mode == "train") {
+        if (shuffle) {
+            std::cout << "Shuffle per epoca: seed " << shuffleSeed << ". "
+                      << "Esempi selezionati: " << selectedCount << ", fattore: "
+                      << (selectedCount ? oversampleFactor : 1) << ".\n"
+                      << "Aggiornamenti per epoca: " << epochIndices.size() << '\n';
+        }
+        std::cout << "Architettura: d_model=" << embeddingSize << ", head=" << encoder.heads()
+                  << ", dimensione head=" << embeddingSize / encoder.heads() << '\n';
         const Scalar learningRate = static_cast<Scalar>(learningRateValue);
         const Scalar momentumCoefficient = static_cast<Scalar>(momentumCoefficientValue);
         const bool hasValidation = !validationDataset.empty();
@@ -498,6 +623,10 @@ int main(int argc, char* argv[]) {
             ModelMetadata loadedBestMetadata;
             if (loadModel(bestModelPath, bestEmbedding, bestEncoder,
                           bestClassifier, loadedBestMetadata)) {
+                if (bestEncoder.heads() != encoder.heads()) {
+                    std::cerr << "Errore: modello migliore e ultimo hanno numeri di head diversi.\n";
+                    return 1;
+                }
                 bestMetadata = loadedBestMetadata;
                 if (loadedBestMetadata.hasValidationLoss) {
                     bestValidationLoss = loadedBestMetadata.validationLoss;
@@ -517,12 +646,27 @@ int main(int argc, char* argv[]) {
         ClassifierCache classifierCache;
         PositionalEncoding positions(embeddingSize);
         Matrix gradientEncoded, embeddingGradient;
+        std::vector<std::size_t> order;
         for (std::size_t epoch = 0; epoch < epochs; ++epoch) {
             const std::size_t globalEpoch = startingEpoch + epoch + 1;
             const auto epochStart = std::chrono::steady_clock::now();
             std::cout << "Inizio Epoca #" << globalEpoch << "." << std::endl;
+            order = epochIndices;
+            if (shuffle) {
+                // Derive each permutation from global epoch, so resume does
+                // not depend on an in-memory RNG left over from the last run.
+                const auto seed = static_cast<std::uint64_t>(shuffleSeed);
+                const auto number = static_cast<std::uint64_t>(globalEpoch);
+                std::seed_seq seeds{static_cast<std::uint32_t>(seed),
+                                    static_cast<std::uint32_t>(seed >> 32),
+                                    static_cast<std::uint32_t>(number),
+                                    static_cast<std::uint32_t>(number >> 32)};
+                std::mt19937 generator(seeds);
+                std::shuffle(order.begin(), order.end(), generator);
+            }
             double totalLoss = 0.0;
-            for (const Sample& sample : dataset) {
+            for (std::size_t sampleIndex : order) {
+                const Sample& sample = dataset[sampleIndex];
                 embedding.forwardWithClassificationToken(sample.word, cache.first.input);
                 positions.add(cache.first.input);
                 const Matrix& encoded = encoder.forward(cache);
@@ -538,7 +682,7 @@ int main(int argc, char* argv[]) {
                     momentumCoefficient);
                 totalLoss += loss;
             }
-            const double averageLoss = totalLoss / dataset.size();
+            const double averageLoss = totalLoss / order.size();
             if (!std::isfinite(averageLoss)) {
                 std::cerr << "Errore: training loss non finita; checkpoint non aggiornati.\n";
                 return 1;
@@ -588,6 +732,8 @@ int main(int argc, char* argv[]) {
                 std::cout << ", Validation loss: " << validationLoss;
             }
             std::cout << '\n';
+            if (shuffle)
+                std::cout << "Aggiornamenti in questa run: " << (epoch + 1) * order.size() << '\n';
             if (!hasValidation) {
                 bestMetadata.completedEpochs = globalEpoch;
                 bestMetadata.bestEpoch = globalEpoch;

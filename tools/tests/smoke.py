@@ -36,7 +36,8 @@ def fixture(directory):
 
 def metadata(path):
     lines = path.read_text().splitlines()
-    assert lines[:2] == ["MINI_TRANSFORMER_CHAR_ENCODER_V13", "METADATA"]
+    assert lines[0] in ("MINI_TRANSFORMER_CHAR_ENCODER_V13", "MINI_TRANSFORMER_CHAR_ENCODER_V15")
+    assert lines[1] == "METADATA"
     values = lines[2].split()
     assert all(math.isfinite(float(value)) for value in values)
     return int(values[0]), int(values[1]), float(values[2]), float(values[3]), int(values[4])
@@ -62,6 +63,69 @@ def main():
         for filename in ("transformer_model.txt", "transformer_model_latest.txt"):
             assert (continuous / "models" / filename).read_bytes() == (resumed / "models" / filename).read_bytes()
         assert metadata(resumed / "models/transformer_model_latest.txt")[0] == 3
+
+        # Oversampling repeats indices, exactly like a duplicated in-memory
+        # dataset. Seed+global epoch makes split runs byte-identical.
+        selector = multiple / "selected.txt"
+        selector.write_text("2\n1 casa\n0 cxsa\n")
+        sampling = ("--oversample", "selected.txt", "--oversample-factor", "2", "--shuffle-seed", "71")
+        output = run(multiple, "train", "--model-dir", "sampling_full", "--epochs", "3", *sampling, *validation)
+        assert "Aggiornamenti per epoca: 6" in output
+        assert "Aggiornamenti in questa run: 18" in output
+        run(multiple, "train", "--model-dir", "sampling_resume", "--epochs", "2", *sampling, *validation)
+        run(multiple, "train", "--model-dir", "sampling_resume", "--epochs", "1", "--resume", *sampling, *validation)
+        for filename in ("transformer_model.txt", "transformer_model_latest.txt"):
+            assert (multiple / "sampling_full" / filename).read_bytes() == (multiple / "sampling_resume" / filename).read_bytes()
+        (multiple / "expanded.txt").write_text("6\n1 casa\n0 cxsa\n1 gatto\n0 gxtto\n1 casa\n0 cxsa\n")
+        run(multiple, "train", "expanded.txt", "--model-dir", "expanded", "--epochs", "3", "--shuffle-seed", "71", *validation)
+        assert (multiple / "sampling_full/transformer_model_latest.txt").read_bytes() == (multiple / "expanded/transformer_model_latest.txt").read_bytes()
+        run(multiple, "train", "--model-dir", "factor_one", "--epochs", "2", *sampling,
+            "--oversample-factor", "1", *validation)
+        run(multiple, "train", "--model-dir", "shuffle_only", "--epochs", "2", "--shuffle-seed", "71", *validation)
+        assert (multiple / "factor_one/transformer_model_latest.txt").read_bytes() == (multiple / "shuffle_only/transformer_model_latest.txt").read_bytes()
+        for bad_selection in ("1\n1 missing\n", "1\n0 casa\n", "2\n1 casa\n1 casa\n", "1\n1 libro\n"):
+            selector.write_text(bad_selection)
+            run(multiple, "train", "--model-dir", "invalid_selection", "--epochs", "1", *sampling, *validation, success=False)
+            assert not (multiple / "invalid_selection/transformer_model.txt").exists()
+        selector.write_text("2\n1 casa\n0 cxsa\n")
+        run(multiple, "train", "--validation", "selected.txt", "--model-dir", "invalid_overlap",
+            "--epochs", "1", *sampling, success=False)
+
+        # Independent model directories; V15 auto-detects head count on predict
+        # and resume, including momentum and the learned output projection.
+        for name, epochs in (("two_continuous", "3"), ("two_resumed", "2")):
+            run(multiple, "train", "--heads", "2", "--epochs", epochs,
+                "--model-dir", name, *validation)
+        run(multiple, "train", "--epochs", "1", "--resume",
+            "--model-dir", "two_resumed", *validation)
+        for filename in ("transformer_model.txt", "transformer_model_latest.txt"):
+            a = multiple / "two_continuous" / filename
+            b = multiple / "two_resumed" / filename
+            assert a.read_bytes() == b.read_bytes()
+            assert a.read_text().splitlines()[3] == "ATTENTION_HEADS 2"
+        run(multiple, "predict", "--model-dir", "two_resumed", "--quiet")
+        before = (multiple / "two_resumed/transformer_model_latest.txt").read_bytes()
+        run(multiple, "train", "--heads", "1", "--resume", "--epochs", "1",
+            "--model-dir", "two_resumed", success=False)
+        assert (multiple / "two_resumed/transformer_model_latest.txt").read_bytes() == before
+        run(multiple, "train", "--curriculum-resume", "--epochs", "1",
+            "--model-dir", "two_resumed", *validation)
+        assert metadata(multiple / "two_resumed/transformer_model_latest.txt")[0] == 4
+        bad = multiple / "two_continuous/transformer_model.txt"
+        saved = bad.read_text()
+        bad.write_text(saved.replace("ATTENTION_HEADS 2", "ATTENTION_HEADS 3", 1))
+        run(multiple, "predict", "--model-dir", "two_continuous", success=False)
+        bad.write_text(saved)
+        # Do not combine a best checkpoint and a latest checkpoint from
+        # different architectures, even when no explicit --heads is supplied.
+        bad.write_bytes((continuous / "models/transformer_model.txt").read_bytes())
+        latest_before = (multiple / "two_continuous/transformer_model_latest.txt").read_bytes()
+        for resume_flag in ("--resume", "--curriculum-resume"):
+            output = run(multiple, "train", resume_flag, "--epochs", "1",
+                         "--model-dir", "two_continuous", *validation, success=False)
+            assert "numeri di head diversi" in output
+            assert (multiple / "two_continuous/transformer_model_latest.txt").read_bytes() == latest_before
+        bad.write_text(saved)
 
         # Curriculum resume loads the previous best weights and starts a fresh
         # validation/patience phase instead of reusing its historical score.
@@ -98,6 +162,11 @@ def main():
                           ("--learning-rate", "nan"), ("--learning-rate",),
                           ("--momentum", "-0.1"), ("--momentum", "1"),
                           ("--momentum", "nan"), ("--momentum",),
+                          ("--heads", "0"), ("--heads", "3"), ("--heads", "32"),
+                          ("--heads",), ("--model-dir",),
+                          ("--oversample",), ("--oversample", ""), ("--oversample-factor", "2"),
+                          ("--oversample-factor", "0"), ("--oversample-factor", "101"),
+                          ("--shuffle-seed",), ("--shuffle-seed", "-1"),
                           ("--resume", "--curriculum-resume")]:
             run(multiple, "train", *arguments, success=False)
 
@@ -132,7 +201,7 @@ def main():
         run(multiple, "train", "--limit", "2", "--epochs", "1")
         assert (multiple / "models/transformer_model.txt").read_bytes() == (multiple / "models/transformer_model_latest.txt").read_bytes()
         assert not list(multiple.glob("models/*.tmp"))
-    print("CLI, limit, validation, early stopping, resume, V2/V13 and checkpoint tests OK")
+    print("CLI, single/multi-head, oversampling/shuffle, model-dir, validation, resume, V2/V13/V15 and checkpoint tests OK")
 
 
 if __name__ == "__main__":

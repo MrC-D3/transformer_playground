@@ -136,15 +136,8 @@ def parse_arguments() -> argparse.Namespace:
     return parser.parse_args()
 
 
-def main() -> None:
-    arguments = parse_arguments()
-    if arguments.max_pairs <= 0:
-        raise SystemExit("--max-pairs deve essere positivo")
-
-    output_dir: Path = arguments.output_dir
-    output_dir.mkdir(parents=True, exist_ok=True)
-    used: set[str] = set()
-    categories: tuple[tuple[str, PositiveGenerator, NegativeGenerator], ...] = (
+def category_generators() -> tuple[tuple[str, PositiveGenerator, NegativeGenerator], ...]:
+    return (
         ("iid", lambda rng, limit: random_balanced(rng, limit), flip_once),
         ("deep", deeply_nested, flip_once),
         ("flat", flat_balanced, flip_once),
@@ -154,6 +147,16 @@ def main() -> None:
         ("multiple_errors", lambda rng, limit: random_balanced(rng, limit), multiple_errors),
     )
 
+
+def main() -> None:
+    arguments = parse_arguments()
+    if arguments.max_pairs <= 0:
+        raise SystemExit("--max-pairs deve essere positivo")
+
+    output_dir: Path = arguments.output_dir
+    output_dir.mkdir(parents=True, exist_ok=True)
+    used: set[str] = set()
+    categories = category_generators()
     all_examples: list[tuple[int, str]] = []
     for offset, (name, positive_generator, negative_generator) in enumerate(categories):
         examples = generate_split(

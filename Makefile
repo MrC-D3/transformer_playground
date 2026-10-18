@@ -22,7 +22,7 @@ endif
 .PHONY: all m1 pi1 test benchmark
 all: $(TARGET)
 
-$(TARGET): main.cpp transformer.h Makefile
+$(TARGET): main.cpp transformer.hpp Makefile
 	mkdir -p $(dir $@)
 	$(CXX) $(COMMON_FLAGS) $(ARCH_FLAGS) $(PRECISION_FLAGS) $(CPPFLAGS) $(CXXFLAGS) main.cpp $(LDFLAGS) $(LDLIBS) -o $@
 
@@ -32,13 +32,14 @@ m1:
 pi1:
 	$(MAKE) PROFILE=pi1
 
-build/tests/numerics: tests/numerics.cpp transformer.h Makefile
+build/tests/numerics: tools/tests/numerics.cpp transformer.hpp Makefile
 	mkdir -p $(dir $@)
-	$(CXX) -std=c++17 -O2 -Wall -Wextra -Wpedantic -DTRANSFORMER_USE_DOUBLE tests/numerics.cpp -o $@
+	$(CXX) -std=c++17 -O2 -Wall -Wextra -Wpedantic -DTRANSFORMER_USE_DOUBLE tools/tests/numerics.cpp -o $@
 
 test: $(TARGET) build/tests/numerics
+	python3 tools/tests/datasets.py
 	./build/tests/numerics
-	python3 tests/smoke.py $(TARGET)
+	python3 tools/tests/smoke.py $(TARGET)
 
 benchmark: $(TARGET)
 	python3 tools/benchmark.py $(TARGET) $(BENCH_ARGS)

@@ -23,6 +23,45 @@ Nel Transformer le stesse operazioni sono raggruppate in prodotti tra matrici.
 Le coordinate dei vettori sono attivazioni, ma in genere non corrispondono a
 concetti leggibili uno per uno: il loro significato è distribuito e appreso.
 
+### Perché il Transformer ha questi componenti?
+
+Il Transformer non nacque componendo ingredienti a caso. Nel 2017, il problema
+concreto era la traduzione automatica: le reti ricorrenti (RNN) erano efficaci,
+ma elaboravano la sequenza un passo alla volta. Questo rendeva difficile
+parallelizzare il training sulle GPU. L'attenzione era già usata per collegare
+parole distanti, di solito insieme a una RNN. La proposta nuova fu provare a
+sostituire la ricorrenza con la **self-attention**, che mette direttamente in
+relazione tutte le posizioni. L'idea era già oggetto di esperimenti: il
+Transformer fu il risultato di una collaborazione e di molte prove, non di
+un'unica intuizione improvvisa.
+
+Ogni componente risponde a una necessità del disegno:
+
+- **Q, K e V** organizzano l'attenzione in due passaggi: Query e Key calcolano
+  quanto due posizioni sono compatibili; Value contiene l'informazione da
+  combinare secondo quei punteggi.
+- **Positional encoding**: la self-attention non impone da sola un ordine alle
+  posizioni, quindi occorre fornire la posizione dei token.
+- **Più head**: permettono di calcolare in parallelo più attenzioni apprese,
+  invece di comprimere ogni relazione in un unico insieme di pesi.
+- **Feed-forward network**: dopo aver raccolto contesto dagli altri token,
+  trasforma separatamente la rappresentazione di ciascuna posizione.
+- **Residual connection e LayerNorm**: tecniche già note, riprese per rendere
+  più pratico addestrare molti strati.
+
+La novità decisiva fu la combinazione: attenzione al posto della ricorrenza
+per collegare le posizioni, più gli altri componenti necessari per trattare
+ordine, trasformazione locale e addestramento profondo. Il titolo *Attention Is
+All You Need* è una provocazione: l'attenzione sostituiva RNN e convoluzioni
+come meccanismo di relazione tra posizioni, ma il Transformer include anche
+FFN, residual connection, normalizzazione ed embedding. Inoltre, il training
+è parallelizzabile sulle posizioni, mentre la generazione autoregressiva resta
+sequenziale un token alla volta.
+
+Fonti: [paper originale](https://arxiv.org/abs/1706.03762),
+[spiegazione pubblicata da Google nel 2017](https://research.google/blog/transformer-a-novel-neural-network-architecture-for-language-understanding/)
+e [ricostruzione del lavoro del gruppo con testimonianze degli autori](https://www.wired.com/story/eight-google-employees-invented-modern-ai-transformers-paper/).
+
 ## 2. Token, embedding e posizione
 
 Un Transformer riceve una matrice: una riga per token, una colonna per ogni
@@ -73,25 +112,6 @@ dimensione dispari -> cos(angle + π/2) = -sin(angle)
 Ogni dimensione calcola la propria frequenza; non forma le coppie seno/coseno
 della formula canonica. Per passare alla formula standard occorre riaddestrare.
 
-### Altri positional encoding
-
-- **Appreso assoluto**: un vettore addestrabile per ciascuna posizione.
-- **Relative position bias**: aggiunge allo score di attenzione un bias appreso
-  in funzione della distanza `j-i`.
-- **RoPE**: ruota Q e K in base alla posizione, facendo dipendere il loro
-  prodotto dalla relazione posizionale.
-- **ALiBi**: applica allo score una penalità che cresce con la distanza.
-- **Bias relativo T5**: usa distanze discrete raggruppate in bucket.
-
-Il relative position bias è stato provato nel progetto e poi rimosso dopo i
-risultati negativi. Un encoding relativo può rendere più riutilizzabili le
-relazioni a distanze simili, ma non dà al modello un contatore illimitato.
-
-Si può anche normalizzare una distanza rispetto alla lunghezza totale `L`:
-`(j-i)/(L-1)`. Così estremi di sequenze da 10 e 100 token distano entrambi 1,
-ma la distanza fra vicini cambia da `1/9` a `1/99`. È un compromesso fra
-relazioni globali e locali, non una soluzione universale.
-
 ## 3. Self-attention e Q, K, V
 
 La self-attention permette a ciascun token di raccogliere informazione dagli
@@ -126,7 +146,7 @@ risultato.
 Una **head** è l'insieme completo di proiezioni Q, K e V e dell'attenzione che
 ne deriva. Ogni head elabora tutti i token; non corrisponde a una posizione.
 Head diverse usano proiezioni diverse e possono imparare relazioni differenti,
-senza che il programma assegni loro in anticipo un ruolo linguistico.
+senza che il programma assegni loro in anticipo un ruolo specifico.
 
 Una proiezione è una trasformazione lineare appresa, simile a una vista di un
 oggetto: lo stesso input viene rappresentato da un certo punto di vista.
@@ -326,6 +346,27 @@ y_i = gamma_i * x_hat_i + beta_i
 
 Sono vettori, di norma inizializzati a 1 e 0. La parte è affine, non solo
 lineare, perché può aggiungere uno spostamento.
+
+## Alternative
+
+### Altri positional encoding
+
+- **Appreso assoluto**: un vettore addestrabile per ciascuna posizione.
+- **Relative position bias**: aggiunge allo score di attenzione un bias appreso
+  in funzione della distanza `j-i`.
+- **RoPE**: ruota Q e K in base alla posizione, facendo dipendere il loro
+  prodotto dalla relazione posizionale.
+- **ALiBi**: applica allo score una penalità che cresce con la distanza.
+- **Bias relativo T5**: usa distanze discrete raggruppate in bucket.
+
+Il relative position bias è stato provato nel progetto e poi rimosso dopo i
+risultati negativi. Un encoding relativo può rendere più riutilizzabili le
+relazioni a distanze simili, ma non dà al modello un contatore illimitato.
+
+Si può anche normalizzare una distanza rispetto alla lunghezza totale `L`:
+`(j-i)/(L-1)`. Così estremi di sequenze da 10 e 100 token distano entrambi 1,
+ma la distanza fra vicini cambia da `1/9` a `1/99`. È un compromesso fra
+relazioni globali e locali, non una soluzione universale.
 
 ## Riferimenti
 

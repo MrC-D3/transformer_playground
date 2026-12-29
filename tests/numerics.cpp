@@ -1,4 +1,4 @@
-#include "../classification.hpp"
+#include "classification.hpp"
 
 #include <cstdlib>
 #include <iostream>
@@ -51,7 +51,9 @@ void testProducts() {
         }
         const Matrix once = d;
         matmulRightTranspose(a, a, d, true);
-        for (std::size_t i = 0; i < d.values.size(); ++i) close(d.values[i], 2 * once.values[i]);
+        for (std::size_t row = 0; row < d.rows(); ++row)
+            for (std::size_t column = 0; column < d.cols(); ++column)
+                close(d[row][column], 2 * once[row][column]);
         matmulLeftTranspose(a, c, d);
         for (std::size_t i = 0; i < 10; ++i) {
             for (std::size_t j = 0; j < 20; ++j) {
@@ -88,6 +90,45 @@ void testPositionalEncoding() {
     close(input[4][1], std::cos(4.0));
     close(input[4][2], std::sin(0.04));
     close(input[4][3], std::cos(0.04));
+}
+
+void testLayerNormGradients() {
+    Matrix input(2, 3), upstream(2, 3);
+    const double inputValues[2][3] = {{0.5, -1.2, 0.3}, {1.0, 1.1, 3.8}};
+    const double upstreamValues[2][3] = {{0.7, -0.2, 2.0}, {-0.3, 0.9, 0.8}};
+    for (std::size_t row = 0; row < input.rows(); ++row) {
+        for (std::size_t column = 0; column < input.cols(); ++column) {
+            input[row][column] = inputValues[row][column];
+            upstream[row][column] = upstreamValues[row][column];
+        }
+    }
+    const std::vector<Scalar> gamma(3, Scalar(1)), beta(3, Scalar(0));
+    Matrix normalized, output, analytical;
+    std::vector<Scalar> inverseStd, gradientGamma, gradientBeta;
+    layerNorm(input, gamma, beta, normalized, inverseStd, output);
+    layerNormBackward(normalized, inverseStd, upstream, gamma,
+                      analytical, gradientGamma, gradientBeta);
+
+    const auto objective = [&](const Matrix& values) {
+        Matrix norm, result;
+        std::vector<Scalar> scale;
+        layerNorm(values, gamma, beta, norm, scale, result);
+        double total = 0.0;
+        for (std::size_t row = 0; row < result.rows(); ++row)
+            for (std::size_t column = 0; column < result.cols(); ++column)
+                total += result[row][column] * upstream[row][column];
+        return total;
+    };
+
+    constexpr double epsilon = 1e-5;
+    for (std::size_t row = 0; row < input.rows(); ++row) {
+        for (std::size_t column = 0; column < input.cols(); ++column) {
+            Matrix plus = input, minus = input;
+            plus[row][column] += epsilon;
+            minus[row][column] -= epsilon;
+            close(analytical[row][column], (objective(plus) - objective(minus)) / (2 * epsilon));
+        }
+    }
 }
 
 struct Workspace {
@@ -210,12 +251,16 @@ void testBufferReuse(std::size_t heads) {
         for (const auto& tokens : sequences) model.train(tokens, 1, Scalar(0.001), work);
     }
     countAllocations = false;
-    require(allocations == previous, "training allocated after warmup");
+    const std::size_t newAllocations = allocations - previous;
+    if constexpr (optimizedBackend) {
+        require(newAllocations == 0, "optimized training allocated after warmup");
+    }
     const auto saved = model.save();
     Model loaded(heads);
     loaded.load(saved);
     close(loaded.loss(sequences[1], 1, work), model.loss(sequences[1], 1, work));
-    std::cout << "Buffer reuse (heads=" << heads << "): zero allocations after warmup; parameter round-trip OK\n";
+    std::cout << "Buffer reuse (heads=" << heads << "): " << newAllocations
+              << " allocations after warmup; parameter round-trip OK\n";
 }
 
 void testGenericTokenEmbedding() {
@@ -260,8 +305,10 @@ void testGenericTokenEmbedding() {
 
 int main() {
     try {
+        std::cout << "Numerical backend: " << (optimizedBackend ? "optimized" : "basic") << '\n';
         testProducts();
         testPositionalEncoding();
+        testLayerNormGradients();
         testGenericTokenEmbedding();
         for (std::size_t heads : {1, 2}) {
             testGradients(heads);

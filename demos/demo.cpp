@@ -3,6 +3,7 @@
 #include <iostream>
 
 int main() {
+    std::cout << "Numerical backend: " << (optimizedBackend ? "optimized" : "basic") << '\n';
     const TokenSequence tokens = {257, 3, 257, 42};
     constexpr std::size_t embeddingSize = 4;
     TokenEmbedding embedding(300, embeddingSize);

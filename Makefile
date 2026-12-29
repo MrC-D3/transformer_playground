@@ -1,11 +1,18 @@
 CXX ?= c++
+BACKEND ?= basic
 PROFILE ?= portable
 PRECISION ?= float
-BUILD_DIR = build/$(PROFILE)-$(PRECISION)
+BUILD_DIR = build/$(BACKEND)-$(PROFILE)-$(PRECISION)
+TEST_DIR = build/$(BACKEND)-$(PROFILE)-double
+HEADERS = $(wildcard include/*.hpp) include/backends/$(BACKEND).hpp
 COMMON_FLAGS = -std=c++17 -O3 -DNDEBUG -Wall -Wextra -Wpedantic -flto -fno-math-errno
 TEST_FLAGS = -std=c++17 -O2 -Wall -Wextra -Wpedantic
-BASIC_HEADERS = basic/transformer.hpp basic/classification.hpp common/token_sequence.hpp
-OPTIMIZED_HEADERS = optimized/transformer.hpp optimized/classification.hpp common/token_sequence.hpp
+
+ifeq ($(BACKEND),basic)
+BACKEND_FLAGS = -DTRANSFORMER_BACKEND_BASIC
+else ifneq ($(BACKEND),optimized)
+$(error BACKEND must be basic or optimized)
+endif
 
 ifeq ($(PROFILE),m1)
 ARCH_FLAGS = -mcpu=apple-m1
@@ -22,32 +29,27 @@ else ifneq ($(PRECISION),float)
 $(error PRECISION must be float or double)
 endif
 
-.PHONY: all m1 pi1 test
-all: $(BUILD_DIR)/basic_demo $(BUILD_DIR)/training_demo $(BUILD_DIR)/optimized_demo
+.PHONY: all m1 pi1 test test-all
+all: $(BUILD_DIR)/transformer_demo $(BUILD_DIR)/training_demo
 
-$(BUILD_DIR)/basic_demo: basic/demo.cpp $(BASIC_HEADERS) Makefile
+$(BUILD_DIR)/transformer_demo: demos/demo.cpp $(HEADERS) Makefile
 	mkdir -p $(dir $@)
-	$(CXX) $(COMMON_FLAGS) $(ARCH_FLAGS) $(CPPFLAGS) $(CXXFLAGS) $< $(LDFLAGS) $(LDLIBS) -o $@
+	$(CXX) $(COMMON_FLAGS) $(ARCH_FLAGS) $(BACKEND_FLAGS) $(PRECISION_FLAGS) -Iinclude $(CPPFLAGS) $(CXXFLAGS) $< $(LDFLAGS) $(LDLIBS) -o $@
 
-$(BUILD_DIR)/training_demo: basic/training_demo.cpp $(BASIC_HEADERS) Makefile
+$(BUILD_DIR)/training_demo: demos/training_demo.cpp $(HEADERS) Makefile
 	mkdir -p $(dir $@)
-	$(CXX) $(COMMON_FLAGS) $(ARCH_FLAGS) $(CPPFLAGS) $(CXXFLAGS) $< $(LDFLAGS) $(LDLIBS) -o $@
+	$(CXX) $(COMMON_FLAGS) $(ARCH_FLAGS) $(BACKEND_FLAGS) $(PRECISION_FLAGS) -Iinclude $(CPPFLAGS) $(CXXFLAGS) $< $(LDFLAGS) $(LDLIBS) -o $@
 
-$(BUILD_DIR)/optimized_demo: optimized/demo.cpp $(OPTIMIZED_HEADERS) Makefile
+$(TEST_DIR)/numerics: tests/numerics.cpp $(HEADERS) Makefile
 	mkdir -p $(dir $@)
-	$(CXX) $(COMMON_FLAGS) $(ARCH_FLAGS) $(PRECISION_FLAGS) $(CPPFLAGS) $(CXXFLAGS) $< $(LDFLAGS) $(LDLIBS) -o $@
+	$(CXX) $(TEST_FLAGS) $(ARCH_FLAGS) $(BACKEND_FLAGS) -DTRANSFORMER_USE_DOUBLE -Iinclude $(CPPFLAGS) $(CXXFLAGS) $< $(LDFLAGS) $(LDLIBS) -o $@
 
-$(BUILD_DIR)/basic_numerics: basic/tests/numerics.cpp $(BASIC_HEADERS) Makefile
-	mkdir -p $(dir $@)
-	$(CXX) $(TEST_FLAGS) $(ARCH_FLAGS) $(CPPFLAGS) $(CXXFLAGS) $< $(LDFLAGS) $(LDLIBS) -o $@
+test: $(TEST_DIR)/numerics
+	./$(TEST_DIR)/numerics
 
-$(BUILD_DIR)/optimized_numerics: optimized/tests/numerics.cpp $(OPTIMIZED_HEADERS) Makefile
-	mkdir -p $(dir $@)
-	$(CXX) $(TEST_FLAGS) $(ARCH_FLAGS) -DTRANSFORMER_USE_DOUBLE $(CPPFLAGS) $(CXXFLAGS) $< $(LDFLAGS) $(LDLIBS) -o $@
-
-test: $(BUILD_DIR)/basic_numerics $(BUILD_DIR)/optimized_numerics
-	./$(BUILD_DIR)/basic_numerics
-	./$(BUILD_DIR)/optimized_numerics
+test-all:
+	$(MAKE) BACKEND=basic test
+	$(MAKE) BACKEND=optimized test
 
 m1:
 	$(MAKE) PROFILE=m1

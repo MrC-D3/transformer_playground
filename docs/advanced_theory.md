@@ -1,9 +1,9 @@
 # Teoria essenziale del Transformer
 
-Questa guida descrive i concetti approfonditi nel [core Optimized](../optimized/transformer.hpp),
+Questa guida descrive i concetti approfonditi nel [core Transformer](../include/transformer.hpp),
 che elabora sequenze generiche di identificativi numerici con embedding, più
-blocchi encoder e multi-head attention. La [demo numerica](../optimized/demo.cpp)
-mostra forward e backward. I [test numerici](../optimized/tests/numerics.cpp)
+blocchi encoder e multi-head attention. La [demo numerica](../demos/demo.cpp)
+mostra forward e backward. I [test numerici](../tests/numerics.cpp)
 verificano matrici, embedding, gradienti e riuso della memoria, anche quando
 l'encoder è collegato a una head di classificazione.
 
@@ -104,8 +104,8 @@ PE(pos, 2i+1) = cos(pos / 10000^(2i / d_model))
 Le frequenze diverse rappresentano variazioni su scale diverse. Il segnale è
 deterministico e non aggiunge parametri apprendibili.
 
-Entrambe le implementazioni usano la formula canonica. Nella versione
-Optimized, la classe `PositionalEncoding` conserva le righe già calcolate e
+Il modello condiviso usa la formula canonica. La classe `PositionalEncoding`
+conserva le righe già calcolate e
 genera le nuove posizioni quando la sequenza cresce.
 
 ## 3. Self-attention e Q, K, V
@@ -198,7 +198,7 @@ combinazioni apprese; non si può dire che ReLU sappia autonomamente cosa sia
 irrilevante. L'attenzione mescola informazione fra token, la FFN la rielabora
 localmente.
 
-I modelli impilano più blocchi con pesi distinti. Il core Optimized mette a disposizione uno stack di due blocchi con dimensioni
+I modelli impilano più blocchi con pesi distinti. Il core condiviso mette a disposizione uno stack di due blocchi con dimensioni
 e numero di head configurabili. La demo usa `d_model=4`, FFN interna da 8 e
 due head da 2 dimensioni.
 
@@ -270,7 +270,7 @@ w_t = w_(t-1) - learning_rate*v_t
 
 Se i gradienti concordano, il movimento si accumula; se oscillano, si smorzano.
 Momentum richiede un buffer per peso. Il coefficiente si passa alle funzioni
-di backward e training della versione Optimized. Un valore comune è `beta=0.9`;
+di backward e training del modello condiviso. Un valore comune è `beta=0.9`;
 con `beta=0` si ottiene SGD semplice.
 
 ### Adam, AdamW e altre varianti

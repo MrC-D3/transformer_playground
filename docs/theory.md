@@ -1,11 +1,11 @@
 # Teoria del Transformer e del training
 
 Questo documento parte dai concetti fondamentali e arriva al
-[core Basic](../basic/transformer.hpp), un Transformer encoder scritto in C++
+[core Transformer](../include/transformer.hpp), un Transformer encoder scritto in C++
 senza librerie esterne. L'encoder elabora sequenze di identificativi numerici
-(`TokenSequence`) e restituisce rappresentazioni contestuali. La [demo](../basic/demo.cpp)
+(`TokenSequence`) e restituisce rappresentazioni contestuali. La [demo](../demos/demo.cpp)
 mostra forward e backward con una sequenza numerica. La
-[demo di training](../basic/training_demo.cpp) collega inoltre l'encoder a una
+[demo di training](../demos/training_demo.cpp) collega inoltre l'encoder a una
 head di classificazione e mostra la discesa della loss su un target sintetico.
 
 ## 1. AI, machine learning, deep learning e modelli linguistici
@@ -66,7 +66,10 @@ L'interfaccia C++ rende esplicita questa distinzione.
 ```cpp
 TokenEmbedding embedding(300, 4);
 TokenSequence tokens = {257, 3, 257, 42};
-Matrix input = positionalEncoding(embedding.forward(tokens));
+Matrix input;
+embedding.forward(tokens, input);
+PositionalEncoding positions(4);
+positions.add(input);
 ```
 
 ### Vettori e dimensioni
@@ -130,8 +133,8 @@ Esistono anche altre tecniche:
 - **ALiBi**: aggiunge un bias ai punteggi dell'attenzione in base alla distanza.
 
 Il progetto usa il positional encoding sinusoidale originale, calcolato
-dalla funzione `positionalEncoding` e, nella versione Optimized, dalla classe
-`PositionalEncoding`. Le coppie di coordinate condividono la stessa frequenza.
+dalla classe `PositionalEncoding`, condivisa dai due backend. Le coppie di
+coordinate condividono la stessa frequenza.
 
 ```text
 PE(pos, 2i)   = sin(pos / 10000^(2i / d_model))
@@ -396,7 +399,7 @@ L'encoder produce una rappresentazione per ogni riga. Un output head può
 trasformare tale matrice in predizioni per token o per intere sequenze.
 Per classificare una sequenza, il **mean pooling** calcola la media delle
 rappresentazioni. È una delle tecniche del modulo di classificazione separato
-(`basic/classification.hpp`).
+(`include/classification.hpp`).
 
 Poi una output head trasforma quel vettore nello spazio delle risposte:
 
@@ -449,15 +452,17 @@ dell'output. Anche il calcolo della loss finale è un forward pass.
 
 ## 13. Limiti dell'esempio
 
-La versione Basic è un encoder didattico. Le sue caratteristiche sono:
+Il progetto implementa un encoder didattico che supporta:
 
-- una sola attention head;
-- un solo blocco encoder;
-- una sequenza di ID numerici e un vocabolario configurabile;
-- una tabella di embedding con dimensioni configurabili;
-- non usa dropout, batching o maschere causali;
-- implementa il training manualmente e senza ottimizzatori avanzati;
-- è scritto con `std::vector`, quindi non è ottimizzato per modelli grandi.
+- un blocco encoder oppure uno stack di due blocchi;
+- una o più attention head;
+- sequenze di ID numerici e dimensioni configurabili del vocabolario e degli embedding;
+- training manuale con SGD o Momentum;
+- due backend matriciali, selezionabili in fase di compilazione.
+
+Dropout, batching e attention masking sono ulteriori concetti da approfondire.
+La demo di training usa un solo blocco e una head per rendere più evidente il
+flusso dei gradienti.
 
 Il suo scopo è rendere visibile il percorso completo:
 
@@ -476,22 +481,23 @@ vettori numerici
 
 ## 14. Mappa rapida tra concetti e codice
 
-Le operazioni dell'encoder sono in `basic/transformer.hpp`; mean pooling,
-logits e cross-entropy sono in `basic/classification.hpp`. La demo di training combina i due componenti e calcola la loss su una
-sequenza numerica fissa.
+Le operazioni dell'encoder sono in `include/transformer.hpp`; mean pooling,
+logits e cross-entropy sono in `include/classification.hpp`. La demo di training
+combina i due componenti e calcola la loss su una sequenza numerica fissa.
+I prodotti matriciali sono implementati nei due backend in `include/backends/`.
 
 | Concetto | Dove compare |
 |---|---|
 | Token embedding | `TokenEmbedding`, `embedding.forward` |
-| Positional encoding | `positionalEncoding` |
+| Positional encoding | `PositionalEncoding::add` |
 | Query, key, value | `cache.query`, `cache.key`, `cache.value` |
-| Self-attention | `cache.attentionScores`, `softmaxRows`, `cache.context` |
-| Residual connection | `attentionResidual`, `outputResidual` |
-| LayerNorm | `layerNorm`, `applyLayerNormAffine` |
-| Feed-forward | `W1`, `W2`, `relu` |
-| Mean pooling | `meanRows` |
+| Self-attention | `cache.attentionProbabilities`, `softmaxInPlace`, `cache.attentionConcatenated` |
+| Residual connection | `cache.residual`, `addInPlace` |
+| LayerNorm | `layerNorm`, `layerNormBackward` |
+| Feed-forward | `W1`, `W2`, `reluInPlace` |
+| Mean pooling | `LinearClassifier::predictLogits` |
 | Logits | `LinearClassifier::predictLogits` |
-| Loss | `-std::log(probabilities[target])` |
+| Loss | `-log(cache.probabilities[target])` |
 | Backpropagation | `Encoder::backward` e `LinearClassifier::train` |
 | Serializzazione dei parametri | `TokenEmbedding::save`, `Encoder::save`, `LinearClassifier::save` |
 
@@ -564,10 +570,10 @@ Matrix xavierWeights(std::size_t fanIn,
     std::mt19937 generator(device());
     std::uniform_real_distribution<double> distribution(-limit, limit);
 
-    Matrix weights(fanIn, std::vector<double>(fanOut));
-    for (auto& row : weights) {
-        for (double& weight : row) {
-            weight = distribution(generator);
+    Matrix weights(fanIn, fanOut);
+    for (std::size_t row = 0; row < weights.rows(); ++row) {
+        for (std::size_t column = 0; column < weights.cols(); ++column) {
+            weights[row][column] = static_cast<Scalar>(distribution(generator));
         }
     }
     return weights;
@@ -758,7 +764,7 @@ La penalità è piccola quando il modello assegna alta probabilità alla classe 
 Nel codice questa operazione appare come:
 
 ```cpp
-double loss = -std::log(probabilities[target]);
+double loss = `-log(cache.probabilities[target])`;
 ```
 
 La combinazione softmax + cross-entropy produce anche un gradiente semplice rispetto ai logits:
@@ -825,8 +831,8 @@ L'effetto intuitivo è simile a una pallina che scende lungo una superficie:
 Il momentum richiede però di conservare un vettore `v` della stessa forma di
 ogni matrice o vettore di pesi. Per questo, quando si salva un checkpoint per
 continuare il training, un ottimizzatore con momentum dovrebbe salvare sia i
-pesi sia i relativi buffer `v`. La versione Basic usa SGD semplice. La
-versione Optimized aggiunge i buffer del Momentum e la relativa serializzazione.
+pesi sia i relativi buffer `v`. Il modello condiviso espone il coefficiente del Momentum e la relativa
+serializzazione dei buffer. Un coefficiente pari a zero corrisponde a SGD.
 
 ### Checkpoint, ultimo modello e modello migliore
 
@@ -842,7 +848,7 @@ completati, lo stato dell'ottimizzatore e le loss aiutano a riprendere il lavoro
 in maniera riproducibile.
 
 Le implementazioni didattiche espongono metodi per serializzare e ricaricare i
-parametri tramite stream. I test numerici della versione Optimized verificano
+parametri tramite stream. I test numerici condivisi verificano
 il round-trip in memoria.
 
 ### Come scegliere il numero di epoche
@@ -909,7 +915,7 @@ $$
 h_{medio} = \frac{1}{N}\sum_{i=1}^{N} h_i
 $$
 
-Il vettore `h_medio` ha ancora dimensione `d`, ma riassume tutta la sequenza. Nel programma viene calcolato dalla funzione `meanRows` e passato al classificatore lineare.
+Il vettore `h_medio` ha ancora dimensione `d`, ma riassume tutta la sequenza. Nel programma viene calcolato in `LinearClassifier::predictLogits` e passato alla proiezione lineare.
 
 ### Cache del forward pass
 
@@ -919,24 +925,11 @@ Per calcolare i gradienti durante il **backward pass**, servono molti di questi 
 
 ```cpp
 struct EncoderCache {
-    Matrix input;
-    Matrix query;
-    Matrix key;
-    Matrix value;
-    Matrix attentionScores;
-    Matrix attentionProbabilities;
-    Matrix context;
-    Matrix attentionResidual;
-    Matrix attentionNormalized;
-    std::vector<double> attentionInverseStdDeviations;
-    Matrix normalizedAttention;
-    Matrix feedForwardInput;
-    Matrix feedForward;
-    Matrix feedForwardOutput;
-    Matrix outputResidual;
-    Matrix outputNormalized;
-    std::vector<double> outputInverseStdDeviations;
-    Matrix output;
+    Matrix input, query, key, value, attentionProbabilities;
+    Matrix attentionConcatenated;
+    Matrix attentionNormalized, normalizedAttention, feedForward;
+    Matrix outputNormalized, output, residual;
+    std::vector<Scalar> attentionInverseStd, outputInverseStd;
 };
 ```
 
@@ -1031,7 +1024,7 @@ $$
 \frac{\partial loss}{\partial \beta_i} = \sum_{token} \frac{\partial loss}{\partial y_i}
 $$
 
-Nel nostro esempio la funzione `layerNorm` calcola la normalizzazione senza la parte affine. La classe `Encoder` applica poi `gamma` e `beta` in entrambe le layer normalization, li conserva tra un esempio e l'altro e li aggiorna durante il backward insieme agli altri pesi.
+Nel codice condiviso la funzione `layerNorm` calcola la normalizzazione e applica `gamma` e `beta` in un'unica operazione. La classe `Encoder` conserva questi parametri per entrambe le normalizzazioni e li aggiorna mediante `layerNormBackward` insieme agli altri pesi.
 
 Il flusso completo è quindi:
 

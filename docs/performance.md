@@ -1,24 +1,29 @@
 # Prestazioni e correttezza numerica
 
-La versione [Optimized](../optimized/transformer.hpp) permette di studiare il
-costo computazionale dei Transformer, la precisione numerica e il riuso della
-memoria. Le verifiche si concentrano sulle operazioni del modello, usando
-sequenze sintetiche definite nel codice.
+Il [modello Transformer](../include/transformer.hpp) è condiviso dai due
+backend numerici. La scelta in fase di compilazione consente di confrontare
+le implementazioni mantenendo uguali architettura, precisione, input,
+inizializzazione dei parametri e algoritmo di aggiornamento.
 
 ## Rappresentazione delle matrici
 
-La versione Basic rappresenta una matrice come un vettore di vettori. In
-Optimized, i valori sono contigui in memoria e ordinati per riga (*row-major*
-layout). Questa organizzazione facilita gli accessi sequenziali alla memoria e
-la vettorizzazione dei cicli interni dei prodotti matriciali.
+Il backend [Basic](../include/backends/basic.hpp) rappresenta una matrice come
+un vettore di vettori. Il prodotto calcola ciascun elemento del risultato con
+un triplo ciclo esplicito; le trasposte sono matrici temporanee costruite
+seguendo la formula matematica.
 
-Le principali tecniche applicate nella versione Optimized sono le seguenti.
+Nel backend [Optimized](../include/backends/optimized.hpp), i valori sono
+contigui in memoria e ordinati per riga (*row-major* layout). Questa
+organizzazione facilita gli accessi sequenziali e la vettorizzazione dei cicli
+interni dei prodotti matriciali. I prodotti con trasposte sono calcolati
+direttamente, riutilizzando i buffer di destinazione.
 
-- Uso di `float` a 32 bit per pesi, attivazioni e gradienti, con la possibilità
-  di compilare in `double` per confronti numerici.
-- Riuso dei buffer del forward e backward, dimensionati alla massima sequenza
-  osservata nel percorso numerico.
-- Prodotti con matrici trasposte calcolati direttamente, evitando copie.
+Entrambi realizzano le stesse operazioni e accettano la stessa interfaccia
+`Matrix`, selezionata da [`matrix.hpp`](../include/matrix.hpp). Il modello
+condivide le seguenti tecniche:
+
+- Precisione `float` (32 bit) o `double` (64 bit), configurabile durante la build.
+- Cache delle attivazioni di forward e backward.
 - Memorizzazione del positional encoding sinusoidale e calcolo delle sole nuove
   posizioni quando la sequenza cresce.
 - Fusione della normalizzazione e della successiva trasformazione affine, con
@@ -33,16 +38,16 @@ di posizioni e ha costo quadratico rispetto alla lunghezza della sequenza.
 
 ## Profili di compilazione
 
-Il `Makefile` include un profilo portabile (`make`) e profili per due target ARM.
-Le compilazioni delle demo usano C++17, `-O3`, LTO e opzioni specifiche per la CPU.
-I test numerici usano `-O2` e la doppia precisione.
+Il `Makefile` include un profilo portabile (`PROFILE=portable`) e due profili
+ARM. Le compilazioni delle demo usano C++17, `-O3`, LTO e opzioni specifiche per
+la CPU. I test numerici usano `-O2` e la doppia precisione.
 
-Per Apple M1 si può compilare dalla root del repository ed eseguire la demo
-avanzata.
+Per Apple M1 si può compilare dalla root del repository ed eseguire una demo
+con il backend scelto.
 
 ```sh
-make m1
-./build/m1-float/optimized_demo
+make BACKEND=optimized PROFILE=m1
+./build/optimized-m1-float/transformer_demo
 ```
 
 Il profilo M1 usa `-mcpu=apple-m1`.
@@ -52,28 +57,28 @@ privilegiano quindi la memoria, le allocazioni e le operazioni evitabili.
 Su Raspberry Pi OS a 32 bit si compila direttamente sul dispositivo.
 
 ```sh
-make pi1 CXX=g++
-./build/pi1-float/optimized_demo
+make BACKEND=optimized PROFILE=pi1 CXX=g++
+./build/optimized-pi1-float/transformer_demo
 ```
 
 Il profilo usa `-mcpu=arm1176jzf-s -mfpu=vfp -mfloat-abi=hard` e richiede il
 compilatore e le librerie hard-float del sistema. [Manuale GCC](https://gcc.gnu.org/onlinedocs/gcc/ARM-Options.html)
 · [Documentazione Raspberry Pi](https://www.raspberrypi.com/documentation/computers/processors.html)
 
-Per esaminare la versione Optimized in doppia precisione si usa
-`make PRECISION=double`. Basic usa `double` in entrambi i profili.
+La precisione è indipendente dal backend e si abilita con `PRECISION=double`.
 
 ## Verifiche numeriche
 
 ```sh
-make test
+make test-all
 ```
 
-La suite Basic verifica l'encoding posizionale, l'accumulo dei gradienti degli
-embedding e il backward della LayerNorm rispetto alle differenze finite.
-La suite Optimized verifica anche i prodotti matriciali, i gradienti del
-modello con una e due head, il riuso dei buffer senza nuove allocazioni e il
-round-trip dei parametri serializzati in memoria.
+La stessa suite verifica prodotti matriciali, encoding posizionale,
+accumulo dei gradienti degli embedding, backward della LayerNorm rispetto alle
+differenze finite, gradienti di tutto il modello con una e due head e
+round-trip dei parametri serializzati in memoria. Misura anche le allocazioni
+successive al warm-up: il backend Basic costruisce matrici temporanee, mentre
+il backend Optimized deve riutilizzare i buffer esistenti.
 
 Le differenze finite stimano un gradiente rispetto a un parametro `w` usando
 due valutazioni della funzione obiettivo `L`.

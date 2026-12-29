@@ -1,6 +1,6 @@
 #pragma once
 
-#include "../common/token_sequence.hpp"
+#include "token_sequence.hpp"
 
 #include <algorithm>
 #include <cassert>
@@ -16,42 +16,7 @@
 #include <utility>
 #include <vector>
 
-// Float32 is the default. Float64 is useful for numerical gradient checks.
-#ifdef TRANSFORMER_USE_DOUBLE
-using Scalar = double;
-#else
-using Scalar = float;
-#endif
-
-// Row-major storage: one allocation per matrix, retained when the shape changes.
-class Matrix {
-public:
-    Matrix() = default;
-    Matrix(std::size_t rows, std::size_t columns) { resize(rows, columns); }
-
-    void resize(std::size_t rows, std::size_t columns) {
-        rows_ = rows;
-        columns_ = columns;
-        values.resize(rows * columns);
-    }
-    void zero() { std::fill(values.begin(), values.end(), Scalar(0)); }
-    std::size_t rows() const { return rows_; }
-    std::size_t cols() const { return columns_; }
-    Scalar* operator[](std::size_t row) { return values.data() + row * columns_; }
-    const Scalar* operator[](std::size_t row) const {
-        return values.data() + row * columns_;
-    }
-    std::vector<Scalar> values;
-
-private:
-    std::size_t rows_ = 0;
-    std::size_t columns_ = 0;
-};
-
-inline void copyMatrix(const Matrix& source, Matrix& destination) {
-    destination.resize(source.rows(), source.cols());
-    std::copy(source.values.begin(), source.values.end(), destination.values.begin());
-}
+#include "matrix.hpp"
 
 inline void writeMatrix(std::ostream& output, const Matrix& matrix) {
     output << matrix.rows() << ' ' << matrix.cols() << '\n'
@@ -71,10 +36,12 @@ inline bool readMatrix(std::istream& input, Matrix& matrix) {
     if (!(input >> rows >> columns) || rows != matrix.rows() || columns != matrix.cols()) {
         return false;
     }
-    for (Scalar& value : matrix.values) {
-        double parsed = 0.0;
-        if (!(input >> parsed) || !std::isfinite(parsed)) return false;
-        value = static_cast<Scalar>(parsed);
+    for (std::size_t row = 0; row < matrix.rows(); ++row) {
+        for (std::size_t column = 0; column < matrix.cols(); ++column) {
+            double parsed = 0.0;
+            if (!(input >> parsed) || !std::isfinite(parsed)) return false;
+            matrix[row][column] = static_cast<Scalar>(parsed);
+        }
     }
     return true;
 }
@@ -115,67 +82,10 @@ inline Matrix makeWeights(std::size_t inputs, std::size_t outputs, std::mt19937&
     const double limit = std::sqrt(6.0 / static_cast<double>(inputs + outputs));
     std::uniform_real_distribution<double> distribution(-limit, limit);
     Matrix result(inputs, outputs);
-    for (Scalar& value : result.values) value = static_cast<Scalar>(distribution(generator));
+    for (std::size_t row = 0; row < result.rows(); ++row)
+        for (std::size_t column = 0; column < result.cols(); ++column)
+            result[row][column] = static_cast<Scalar>(distribution(generator));
     return result;
-}
-
-// A * B. The inner loop scans contiguous rows and can be vectorized by the compiler.
-// Output must not alias an input; workspaces provide separate buffers.
-inline void matmul(const Matrix& left, const Matrix& right, Matrix& result) {
-    assert(left.cols() == right.rows() && &result != &left && &result != &right);
-    result.resize(left.rows(), right.cols());
-    result.zero();
-    for (std::size_t row = 0; row < left.rows(); ++row) {
-        Scalar* destination = result[row];
-        for (std::size_t shared = 0; shared < left.cols(); ++shared) {
-            const Scalar value = left[row][shared];
-            const Scalar* source = right[shared];
-            for (std::size_t column = 0; column < right.cols(); ++column) {
-                destination[column] += value * source[column];
-            }
-        }
-    }
-}
-
-// A * B^T, without allocating or copying a transposed matrix.
-inline void matmulRightTranspose(const Matrix& left, const Matrix& right,
-                                 Matrix& result, bool accumulate = false) {
-    assert(left.cols() == right.cols() && &result != &left && &result != &right);
-    assert(!accumulate || (result.rows() == left.rows() && result.cols() == right.rows()));
-    result.resize(left.rows(), right.rows());
-    for (std::size_t row = 0; row < left.rows(); ++row) {
-        for (std::size_t column = 0; column < right.rows(); ++column) {
-            Scalar sum = 0;
-            for (std::size_t shared = 0; shared < left.cols(); ++shared) {
-                sum += left[row][shared] * right[column][shared];
-            }
-            if (accumulate) result[row][column] += sum;
-            else result[row][column] = sum;
-        }
-    }
-}
-
-// A^T * B, accumulating outer products without a materialized transpose.
-inline void matmulLeftTranspose(const Matrix& left, const Matrix& right, Matrix& result) {
-    assert(left.rows() == right.rows() && &result != &left && &result != &right);
-    result.resize(left.cols(), right.cols());
-    result.zero();
-    for (std::size_t shared = 0; shared < left.rows(); ++shared) {
-        for (std::size_t row = 0; row < left.cols(); ++row) {
-            Scalar* destination = result[row];
-            const Scalar value = left[shared][row];
-            for (std::size_t column = 0; column < right.cols(); ++column) {
-                destination[column] += value * right[shared][column];
-            }
-        }
-    }
-}
-
-inline void addInPlace(Matrix& destination, const Matrix& source) {
-    assert(destination.rows() == source.rows() && destination.cols() == source.cols());
-    for (std::size_t i = 0; i < destination.values.size(); ++i) {
-        destination.values[i] += source.values[i];
-    }
 }
 
 inline void subtractScaled(std::vector<Scalar>& weights,
@@ -195,19 +105,6 @@ inline void subtractWithMomentum(std::vector<Scalar>& weights,
     for (std::size_t i = 0; i < weights.size(); ++i) {
         velocity[i] = retain * velocity[i] + incorporate * gradient[i];
         weights[i] -= learningRate * velocity[i];
-    }
-}
-
-inline void subtractWithMomentum(Matrix& weights, Matrix& velocity,
-                                 const Matrix& gradient,
-                                 Scalar learningRate, Scalar beta) {
-    assert(weights.rows() == velocity.rows() && weights.cols() == velocity.cols());
-    assert(weights.rows() == gradient.rows() && weights.cols() == gradient.cols());
-    const Scalar retain = beta;
-    const Scalar incorporate = Scalar(1) - beta;
-    for (std::size_t i = 0; i < weights.values.size(); ++i) {
-        velocity.values[i] = retain * velocity.values[i] + incorporate * gradient.values[i];
-        weights.values[i] -= learningRate * velocity.values[i];
     }
 }
 
@@ -242,7 +139,7 @@ public:
                 }
             }
         }
-        for (std::size_t i = 0; i < input.values.size(); ++i) input.values[i] += table_.values[i];
+        addPrefixRowsInPlace(input, table_);
     }
 
 private:
@@ -500,7 +397,7 @@ public:
         if (heads_ == 1) {
             // Preserve the original arithmetic order for legacy single-head runs.
             matmulRightTranspose(cache.query, cache.key, cache.attentionProbabilities);
-            for (Scalar& score : cache.attentionProbabilities.values) score *= attentionScale_;
+            scaleInPlace(cache.attentionProbabilities, attentionScale_);
             for (std::size_t row = 0; row < cache.input.rows(); ++row) {
                 softmaxInPlace(cache.attentionProbabilities[row], cache.input.rows());
             }
@@ -535,7 +432,7 @@ public:
                   cache.attentionInverseStd, cache.normalizedAttention);
 
         matmul(cache.normalizedAttention, W1, cache.feedForward);
-        for (Scalar& value : cache.feedForward.values) value = std::max(Scalar(0), value);
+        reluInPlace(cache.feedForward);
         matmul(cache.feedForward, W2, cache.residual);
         addInPlace(cache.residual, cache.normalizedAttention);
         layerNorm(cache.residual, gammaOutput_, betaOutput_, cache.outputNormalized,
@@ -551,9 +448,7 @@ public:
         g.normalizedAttention = g.outputResidual;
         matmulRightTranspose(g.outputResidual, W2, g.feedForward);
         matmulLeftTranspose(cache.feedForward, g.outputResidual, g.W2);
-        for (std::size_t i = 0; i < g.feedForward.values.size(); ++i) {
-            if (cache.feedForward.values[i] <= Scalar(0)) g.feedForward.values[i] = Scalar(0);
-        }
+        reluBackwardInPlace(g.feedForward, cache.feedForward);
         matmulLeftTranspose(cache.normalizedAttention, g.feedForward, g.W1);
         matmulRightTranspose(g.feedForward, W1, g.normalizedAttention, true);
         layerNormBackward(cache.attentionNormalized, cache.attentionInverseStd,

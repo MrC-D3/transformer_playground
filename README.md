@@ -1,181 +1,66 @@
-# Transformer encoder per classificare parentesi
+# Transformer Playground
 
-Progetto didattico in C++17: classifica stringhe ASCII come parentesi
-bilanciate (`1`) o non bilanciate (`0`). Include forward pass, backpropagation,
-training, checkpoint e strumenti per generare e analizzare i dati.
+Laboratorio didattico per comprendere i Transformer attraverso implementazioni
+in C++17, dalle operazioni matematiche fondamentali al training e alle
+ottimizzazioni computazionali. I compiti di classificazione sono utilizzati come
+esercizi per osservare il comportamento del modello e verificarne l'apprendimento.
 
-Il modello predefinito è il checkpoint a due head con oversampling ×2 in
-`models/transformer_model.txt`. Sul benchmark di sviluppo raggiunge 27.777/28.000
-(99,20%) e sul test standard 3.972/4.000 (99,30%). Tutte le sette categorie
-aggregate superano il 97%; i sottogruppi più difficili non tutti. Il benchmark
-è stato usato per guidare le prove e non è un test vergine. Vedi
-[_docs/desing_log.md](_docs/desing_log.md) per risultati e limiti.
+## Percorso didattico
 
-## Compilazione
+| Esempio | Argomenti |
+| --- | --- |
+| [Basic](basic/README.md) | Embedding, positional encoding, single-head self-attention, residual connection, LayerNorm, feed-forward, mean pooling, loss e backpropagation manuale. |
+| [Optimized](optimized/README.md) | Multi-head attention, più blocchi encoder, token `[CLS]`, Momentum, checkpoint, verifiche numeriche, prestazioni e sperimentazione con i dataset. |
 
-Serve un compilatore C++17 e `make`; Python 3 è necessario solo per tool e test.
+La versione Basic usa parole ASCII e raccoglie le operazioni essenziali in
+un unico file C++. La versione Optimized usa sequenze di parentesi per esplorare
+la capacità del modello di apprendere relazioni tra token e per approfondire
+validazione sperimentale, generalizzazione e analisi degli errori. Entrambi gli
+esempi includono i dati e gli strumenti necessari ai rispettivi esperimenti.
 
-```sh
-make m1                         # MacBook Air M1
-make pi1 CXX=g++                # Raspberry Pi 1 B+ V1.2, compilare sul Pi
-make                             # profilo CPU portabile
-```
+## Documentazione
 
-Gli eseguibili sono in `build/m1-float/`, `build/pi1-float/` e
-`build/portable-float/`.
+- [Teoria del Transformer e del training](basic/theory.md) — introduzione
+  dettagliata, dalla rappresentazione dei token alla discesa del gradiente.
+- [Teoria della versione avanzata](optimized/_docs/theory.md) — attenzione,
+  profondità, ottimizzatori e concetti usati negli esperimenti successivi.
+- [Diario di design](optimized/_docs/desing_log.md) — scelte architetturali,
+  risultati, limiti e lezioni apprese dai confronti sperimentali.
+- [Prestazioni e correttezza numerica](optimized/_docs/performance.md) —
+  ottimizzazioni per Apple M1 e Raspberry Pi 1 B+, benchmark e differenze finite.
+- [Possibili sviluppi](optimized/_docs/todos.md).
 
-## Usare il modello predefinito
+Per approfondire la letteratura, sono disponibili le letture su
+[Attention Is All You Need](optimized/_docs/attention_is_all_you_need.md),
+[contesto e terminologia](optimized/_docs/context.md),
+[Neural Machine Translation by Jointly Learning to Align and Translate](optimized/_docs/neural_machine_translation_by_jointly_learning_to_align_and_translate.md),
+[Recurrent Neural Network Grammars](optimized/_docs/recurrent_neural_network_grammars.md) e
+[Kimi K3](optimized/_docs/kimi_k3.md).
 
-```sh
-./build/m1-float/transformer_encoder predict
-./build/m1-float/transformer_encoder predict \
-  datasets/parentheses_benchmark_all_test_set.txt --quiet
-```
+## Esecuzione
 
-Senza `--model-dir`, `predict` legge il modello migliore da `models/`.
-L'opzione `--quiet` evita una riga di output per ogni esempio.
+Ogni esempio è autonomo. Serve un compilatore C++17; l'esempio avanzato usa
+anche `make` e Python 3 per gli strumenti e i test.
 
-Risultati del checkpoint ×2:
-
-| Misura | Corrette |
-|---|---:|
-| Test standard | 3.972/4.000 (99,30%) |
-| Benchmark completo | 27.777/28.000 (99,20%) |
-| IID | 3.940/4.000 (98,50%) |
-| Deep | 3.997/4.000 (99,93%) |
-| Flat | 3.994/4.000 (99,85%) |
-| Mixed | 3.966/4.000 (99,15%) |
-| Premature error | 3.981/4.000 (99,53%) |
-| Unfinished error | 3.977/4.000 (99,43%) |
-| Multiple errors | 3.922/4.000 (98,05%) |
-
-`deep` è una categoria del benchmark con negativi a conteggi diversi; il suo
-risultato non dimostra da solo che il modello abbia imparato ogni regola di
-validità. Negativi a conteggi uguali e violazioni centrali restano sotto il
-97% in sottogruppi separati.
-
-## Training e checkpoint
-
-Training da zero sui dataset correnti, salvando in una directory separata:
+Questi comandi avviano l'implementazione minimale dalla root del repository.
 
 ```sh
-./build/m1-float/transformer_encoder train \
-  datasets/parentheses_training_set.txt \
-  --validation datasets/parentheses_validation_set.txt \
-  --epochs 100 --patience 10 --learning-rate 0.003 --momentum 0.9 \
-  --heads 2 --model-dir models/new_run
+cd basic
+c++ -std=c++17 -O2 -Wall -Wextra -pedantic main.cpp -o transformer_encoder
+./transformer_encoder train --limit 10 --epochs 2 --validation datasets/validation_set.txt
+./transformer_encoder predict --limit 10
 ```
 
-Per continuare dalla run predefinita, aggiungere `--resume`; usare le stesse
-opzioni di shuffle/oversampling della run originale:
+Questi comandi avviano l'implementazione avanzata dalla root del repository.
 
 ```sh
-./build/m1-float/transformer_encoder train \
-  datasets/parentheses_training_set.txt \
-  --validation datasets/parentheses_validation_set.txt \
-  --epochs 10 --patience 5 --resume
+cd optimized
+make
+make test
+./build/portable-float/transformer_encoder predict --limit 10 --quiet
 ```
 
-Il modello migliore (`transformer_model.txt`) è quello con validation loss
-minima; `transformer_model_latest.txt` conserva l'ultima epoca, i buffer di
-Momentum e i metadati per il resume. Senza `--resume`, un training nella stessa
-directory sovrascrive i checkpoint. Per prove brevi usare una directory
-separata: `--limit 10 --epochs 2 --model-dir models/smoke`.
-
-Opzioni principali:
-
-- `--epochs N`: limite massimo di epoche (default 1000);
-- `--patience N`: early stopping dopo N epoche senza miglioramento validation;
-- `--learning-rate X`: passo del gradiente (default 0.003);
-- `--momentum X`: memoria del gradiente (default 0.9; `0` disabilita Momentum);
-- `--heads N`: numero di head in un training nuovo (default 1; il modello finale usa 2);
-- `--model-dir DIR`: directory di checkpoint;
-- `--limit N`: legge al massimo N esempi da ciascun file.
-
-La validation guida l'early stopping. Il test va usato per valutare, non per
-scegliere epoche o iperparametri. Spiegazioni in [_docs/theory.md](_docs/theory.md).
-
-### Riprodurre il confronto ×1/×2
-
-Il confronto controllato parte dal checkpoint sorgente
-`models/experiment_two_heads_swap/` e genera run isolate:
-
-```sh
-python3 tools/compare_oversampling.py --output-dir build/regen_x2
-```
-
-Il tool esegue entrambe le continuazioni; il benchmark serve solo alla
-valutazione finale. Per promuovere il risultato ×2 al modello predefinito,
-dopo il completamento copiare entrambi i checkpoint:
-
-```sh
-cp build/regen_x2/factor_2/transformer_model.txt models/transformer_model.txt
-cp build/regen_x2/factor_2/transformer_model_latest.txt models/transformer_model_latest.txt
-```
-
-Il controllo ×1 serve al confronto; i suoi pesi e la copia archivistica del ×2
-sono stati rimossi. Risultati e protocollo sono nel log.
-
-Per preparare soltanto il selettore delle coppie centrali:
-
-```sh
-python3 tools/compare_oversampling.py --prepare-only \
-  --output-dir build/oversampling_inputs
-```
-
-Il training accetta `--oversample FILE --oversample-factor N`. Gli esempi
-selezionati devono essere già presenti nel training; sono ripetuti nello stesso
-ordine mescolato per epoca. Il selettore e `--shuffle-seed` vanno ripassati al
-resume.
-
-## Dataset
-
-Il formato è un numero di righe, poi `label sequenza` per riga. I dataset attivi:
-
-- `parentheses_training_set.txt`: 32.512 esempi, classi bilanciate;
-- `parentheses_validation_set.txt`: 6.502 esempi, classi bilanciate;
-- `parentheses_test_set.txt`: 4.000 esempi;
-- `parentheses_benchmark_all_test_set.txt`: sette categorie, 28.000 esempi;
-- `parentheses_swap_pairs.jsonl`: provenienza delle coppie usate nel rinforzo.
-
-Per rigenerare training, validation, test e manifest correnti:
-
-```sh
-python3 tools/generate_parentheses_dataset.py --swap-pairs
-```
-
-Questo comando sovrascrive i dataset correnti ma non i checkpoint. La lunghezza
-massima è 32; gli split escludono il benchmark. Altre ricette sono disponibili
-con `python3 tools/generate_parentheses_dataset.py --help`.
-
-## Analisi e verifiche
-
-Analisi degli errori per categoria, lunghezza, profondità e prima violazione:
-
-```sh
-python3 tools/analyze_parentheses_errors.py \
-  ./build/m1-float/transformer_encoder \
-  datasets/parentheses_benchmark_all_test_set.txt \
-  --benchmark-categories --target-accuracy 97
-```
-
-Suite di test: `make PROFILE=m1 test`.
-
-## Architettura e file
-
-Il checkpoint finale usa embedding ASCII 128×16, due blocchi encoder, due head
-da 8 dimensioni, FFN 16→20→16, LayerNorm, residual connection e pooling `[CLS]`.
-Un training nuovo usa una head per default: specificare `--heads 2` per la
-configurazione finale. La classificazione produce due logits.
-
-- `main.cpp`: CLI, dataset, training e checkpoint;
-- `transformer.hpp`: encoder, backpropagation e classificatore;
-- `_docs/theory.md`: concetti Transformer e training;
-- `_docs/todos.md`: possibili sviluppi;
-- `_docs/desing_log.md`: decisioni e risultati sperimentali;
-- `_docs/performance.md`: misure e uso del benchmark prestazionale;
-- `tools/`: generatori, analisi, benchmark e riproduzione del confronto;
-- `tools/tests/`: controlli numerici, dataset e CLI.
-
-Il programma è didattico: usa caratteri ASCII, training sequenziale e dataset
-caricati in RAM. L'attenzione ha costo quadratico nella lunghezza della sequenza.
+Le run brevi servono a verificare il flusso di esecuzione. Le istruzioni per
+addestramento, checkpoint, riproduzione degli esperimenti e benchmark sono nei
+README dei due esempi. Per addestrare la versione avanzata da zero, usare una
+directory di checkpoint dedicata con `--model-dir` per conservare i pesi forniti.

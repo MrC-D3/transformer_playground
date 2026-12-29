@@ -1,3 +1,6 @@
 transformer_encoder
-/build/
+transformer_encoder.exe
+build/
 __pycache__/
+*.py[cod]
+/basic/models/

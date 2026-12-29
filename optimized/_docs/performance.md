@@ -1,5 +1,9 @@
 # Prestazioni su M1 e Raspberry Pi 1 B+
 
+Questa pagina documenta la prima fase di ottimizzazione, condotta sul modello
+con embedding di dimensione 10. La configurazione successiva a due blocchi e
+due head e i relativi risultati sono descritti nel [diario di design](desing_log.md).
+
 ## Che cosa è cambiato
 
 L'architettura resta la stessa: embedding ASCII `128 × 10`, una testa di

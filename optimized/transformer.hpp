@@ -231,14 +231,14 @@ public:
         if (input.rows() > table_.rows()) {
             const std::size_t oldRows = table_.rows();
             table_.resize(input.rows(), input.cols());
-            const double pi = std::acos(-1.0);
             for (std::size_t position = oldRows; position < table_.rows(); ++position) {
                 for (std::size_t dimension = 0; dimension < table_.cols(); ++dimension) {
+                    const double frequencyExponent = 2.0 * static_cast<double>(dimension / 2) /
+                                                     static_cast<double>(table_.cols());
                     const double angle = static_cast<double>(position) /
-                        std::pow(10000.0, static_cast<double>(dimension) / table_.cols());
-                    // Preserve the original positional formula for existing models.
+                        std::pow(10000.0, frequencyExponent);
                     table_[position][dimension] = static_cast<Scalar>(dimension % 2 == 0
-                        ? std::sin(angle) : std::cos(angle + pi / 2.0));
+                        ? std::sin(angle) : std::cos(angle));
                 }
             }
         }

@@ -209,12 +209,12 @@ inline Matrix makeWeights(std::size_t inputSize, std::size_t outputSize, std::mt
 }
 
 inline Matrix positionalEncoding(Matrix input) {
-    const double pi = std::acos(-1.0);
     for (std::size_t position = 0; position < input.size(); ++position) {
         for (std::size_t dimension = 0; dimension < input[0].size(); ++dimension) {
-            double angle = static_cast<double>(position) /
-                           std::pow(10000.0, static_cast<double>(dimension) / input[0].size());
-            input[position][dimension] += dimension % 2 == 0 ? std::sin(angle) : std::cos(angle + pi / 2.0);
+            const double frequencyExponent = 2.0 * static_cast<double>(dimension / 2) /
+                                             static_cast<double>(input[0].size());
+            const double angle = static_cast<double>(position) / std::pow(10000.0, frequencyExponent);
+            input[position][dimension] += dimension % 2 == 0 ? std::sin(angle) : std::cos(angle);
         }
     }
     return input;

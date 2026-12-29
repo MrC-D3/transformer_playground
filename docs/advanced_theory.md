@@ -3,8 +3,9 @@
 Questa guida descrive i concetti approfonditi nel [core Optimized](../optimized/transformer.hpp),
 che elabora sequenze generiche di identificativi numerici con embedding, più
 blocchi encoder e multi-head attention. La [demo numerica](../optimized/demo.cpp)
-mostra forward e backward. Il [caso di studio Parentheses](../examples/parentheses/README.md)
-applica questi concetti alla classificazione delle sequenze.
+mostra forward e backward. I [test numerici](../optimized/tests/numerics.cpp)
+verificano matrici, embedding, gradienti e riuso della memoria, anche quando
+l'encoder è collegato a una head di classificazione.
 
 ## 1. AI e reti neurali
 
@@ -103,16 +104,9 @@ PE(pos, 2i+1) = cos(pos / 10000^(2i / d_model))
 Le frequenze diverse rappresentano variazioni su scale diverse. Il segnale è
 deterministico e non aggiunge parametri apprendibili.
 
-Il codice conserva una variante semplificata per compatibilità con i checkpoint:
-
-```text
-angle = pos / 10000^(dimensione / d_model)
-dimensione pari    -> sin(angle)
-dimensione dispari -> cos(angle + π/2) = -sin(angle)
-```
-
-Ogni dimensione calcola la propria frequenza; non forma le coppie seno/coseno
-della formula canonica. Per passare alla formula standard occorre riaddestrare.
+Entrambe le implementazioni usano la formula canonica. Nella versione
+Optimized, la classe `PositionalEncoding` conserva le righe già calcolate e
+genera le nuove posizioni quando la sequenza cresce.
 
 ## 3. Self-attention e Q, K, V
 
@@ -158,7 +152,7 @@ In multi-head attention, le viste vengono concatenate e ricombinate:
 output = Concat(head_1, ..., head_h) W_O
 ```
 
-Nel checkpoint del caso di studio Parentheses `d_model=16`. Con due head, ciascuna lavora su 8 dimensioni e la
+Con `d_model=16` e due head, ciascuna lavora su 8 dimensioni e la
 concatenazione torna a 16; con una head, essa usa 16 dimensioni. In generale
 `d_model = head_count × head_dimension` è una scelta comune, non una legge
 matematica. Qui mantiene semplice la concatenazione e compatibile il risultato
@@ -205,8 +199,8 @@ irrilevante. L'attenzione mescola informazione fra token, la FFN la rielabora
 localmente.
 
 I modelli impilano più blocchi con pesi distinti. Il core Optimized mette a disposizione uno stack di due blocchi con dimensioni
-e numero di head configurabili. Il checkpoint del caso di studio Parentheses
-usa `d_model=16`, FFN interna da 20 e due head da 8.
+e numero di head configurabili. La demo usa `d_model=4`, FFN interna da 8 e
+due head da 2 dimensioni.
 
 ## 6. Encoder, decoder e modelli noti
 
@@ -236,11 +230,10 @@ serve un solo vettore.
   a usarlo.
 
 Il modulo di classificazione avanzato supporta entrambe le forme di pooling.
-Il core dispone di un prefisso apprendibile, che il caso di studio usa come
-`[CLS]`. L'interfaccia `forwardWithPrefixToken` inserisce tale rappresentazione
-prima della sequenza; per preservare la compatibilità, i checkpoint mantengono
-i nomi storici delle sezioni `CLASSIFICATION_TOKEN` e
-`MOMENTUM_CLASSIFICATION_TOKEN`.
+Il core dispone di un prefisso apprendibile, utilizzabile come `[CLS]` per
+la classificazione. L'interfaccia `forwardWithPrefixToken` inserisce tale
+rappresentazione prima della sequenza. I test numerici verificano anche il
+gradiente del prefisso.
 
 Un classificatore lineare produce un **logit** per classe. I logits sono
 punteggi non normalizzati; `argmax` sceglie la classe.
@@ -276,8 +269,9 @@ w_t = w_(t-1) - learning_rate*v_t
 ```
 
 Se i gradienti concordano, il movimento si accumula; se oscillano, si smorzano.
-Momentum richiede un buffer per peso, da salvare nel checkpoint. Nel progetto
-il default è `beta=0.9`; con `--momentum 0` si usa SGD semplice.
+Momentum richiede un buffer per peso. Il coefficiente si passa alle funzioni
+di backward e training della versione Optimized. Un valore comune è `beta=0.9`;
+con `beta=0` si ottiene SGD semplice.
 
 ### Adam, AdamW e altre varianti
 
@@ -332,10 +326,8 @@ sono direttamente confrontabili.
 
 La generalizzazione a lunghezze superiori a quelle viste nel training va
 verificata sperimentalmente. Aumentare la lunghezza di training può spostare il
-limite senza insegnare una regola valida per ogni lunghezza. Il
-[caso di studio Parentheses](../examples/parentheses/docs/desing_log.md) illustra
-il problema su sequenze fino a 32 token, nelle quali occorre ricordare sia il
-bilanciamento corrente sia l'eventuale invalidità di un prefisso.
+limite delle sequenze gestibili. Compiti che richiedono un contatore o la
+memoria di proprietà del prefisso sono esempi di questa difficoltà.
 
 Una RNN aggiorna uno stato a ogni token (`h_t = f(x_t,h_(t-1))`); GRU e LSTM
 aggiungono porte per controllare cosa conservare. È naturale per un contatore,
@@ -370,9 +362,9 @@ lineare, perché può aggiungere uno spostamento.
 - **ALiBi**: applica allo score una penalità che cresce con la distanza.
 - **Bias relativo T5**: usa distanze discrete raggruppate in bucket.
 
-Il relative position bias è stato provato nel caso di studio Parentheses e
-poi rimosso dopo i risultati negativi. Un encoding relativo può rendere più riutilizzabili le
-relazioni a distanze simili, ma non dà al modello un contatore illimitato.
+Un encoding relativo può rendere più riutilizzabili le relazioni a distanze
+simili. La capacità di contare e di generalizzare a lunghezze arbitrarie
+dipende anche dall'architettura e dall'apprendimento.
 
 Si può anche normalizzare una distanza rispetto alla lunghezza totale `L`:
 `(j-i)/(L-1)`. Così estremi di sequenze da 10 e 100 token distano entrambi 1,

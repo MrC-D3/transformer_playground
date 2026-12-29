@@ -4,8 +4,9 @@ Questo documento parte dai concetti fondamentali e arriva al
 [core Basic](../basic/transformer.hpp), un Transformer encoder scritto in C++
 senza librerie esterne. L'encoder elabora sequenze di identificativi numerici
 (`TokenSequence`) e restituisce rappresentazioni contestuali. La [demo](../basic/demo.cpp)
-mostra forward e backward con una sequenza numerica; i task di classificazione
-sono esempi applicativi separati, descritti nei rispettivi README.
+mostra forward e backward con una sequenza numerica. La
+[demo di training](../basic/training_demo.cpp) collega inoltre l'encoder a una
+head di classificazione e mostra la discesa della loss su un target sintetico.
 
 ## 1. AI, machine learning, deep learning e modelli linguistici
 
@@ -57,8 +58,8 @@ come questi.
 
 Per un vocabolario di `V` token e una dimensione `d_model`, la tabella ha forma
 `V × d_model`, con una riga apprendibile per ogni ID. La demo usa `V = 300` e
-`d_model = 4`. Negli esempi testuali un adattatore assegna gli ID ai caratteri
-ASCII; il core accetta gli ID di qualsiasi vocabolario configurato.
+`d_model = 4`. In un'applicazione testuale, un tokenizer assegna gli ID ai
+simboli utilizzati. Il core accetta gli ID di qualsiasi vocabolario configurato.
 
 L'interfaccia C++ rende esplicita questa distinzione.
 
@@ -128,8 +129,14 @@ Esistono anche altre tecniche:
 - **RoPE**: ruota `Q` e `K` in base alla posizione;
 - **ALiBi**: aggiunge un bias ai punteggi dell'attenzione in base alla distanza.
 
-Il progetto usa una versione sinusoidale, calcolata dalla funzione
-`positionalEncoding`.
+Il progetto usa il positional encoding sinusoidale originale, calcolato
+dalla funzione `positionalEncoding` e, nella versione Optimized, dalla classe
+`PositionalEncoding`. Le coppie di coordinate condividono la stessa frequenza.
+
+```text
+PE(pos, 2i)   = sin(pos / 10000^(2i / d_model))
+PE(pos, 2i+1) = cos(pos / 10000^(2i / d_model))
+```
 
 ## 4. Self-attention: l'idea centrale
 
@@ -435,10 +442,10 @@ architettura + pesi addestrati -> modello utile
 architettura + pesi casuali     -> sola dimostrazione del calcolo
 ```
 
-Gli esempi applicativi implementano entrambi i percorsi. `train` aggiorna i
-pesi e salva il modello; `predict` carica i pesi e valuta il dataset di test.
-Le demo numeriche mostrano anche un aggiornamento a partire da un gradiente
-esplicito, senza usare una head di classificazione.
+La demo di training esegue il forward, calcola la cross-entropy e propaga
+il gradiente attraverso head, encoder ed embedding. Le altre demo mostrano
+un aggiornamento a partire dal gradiente esplicito di una coordinata
+dell'output. Anche il calcolo della loss finale è un forward pass.
 
 ## 13. Limiti dell'esempio
 
@@ -470,8 +477,8 @@ vettori numerici
 ## 14. Mappa rapida tra concetti e codice
 
 Le operazioni dell'encoder sono in `basic/transformer.hpp`; mean pooling,
-logits e cross-entropy sono in `basic/classification.hpp`. Le funzioni di
-salvataggio complete e il caricamento dei dataset appartengono agli esempi.
+logits e cross-entropy sono in `basic/classification.hpp`. La demo di training combina i due componenti e calcola la loss su una
+sequenza numerica fissa.
 
 | Concetto | Dove compare |
 |---|---|
@@ -486,7 +493,7 @@ salvataggio complete e il caricamento dei dataset appartengono agli esempi.
 | Logits | `LinearClassifier::predictLogits` |
 | Loss | `-std::log(probabilities[target])` |
 | Backpropagation | `Encoder::backward` e `LinearClassifier::train` |
-| Salvataggio | `saveModel`, `Encoder::save`, `LinearClassifier::save` |
+| Serializzazione dei parametri | `TokenEmbedding::save`, `Encoder::save`, `LinearClassifier::save` |
 
 ## 15. Inizializzazione Xavier
 
@@ -697,9 +704,8 @@ training loss bassa, validation loss bassa
 -> buona capacità di apprendere e generalizzare
 ```
 
-Nel [caso di studio Words](../examples/words/README.md) il vocabolario dei
-caratteri ASCII ha dimensione 128 e l'embedding ha dimensione `10`. È una
-configurazione dell'applicazione. Se l'embedding è anche l'input del Transformer,
+La dimensione del vocabolario e quella dell'embedding sono scelte della
+configurazione del modello. Se l'embedding è anche l'input del Transformer,
 si imposta:
 
 ```text
@@ -819,8 +825,8 @@ L'effetto intuitivo è simile a una pallina che scende lungo una superficie:
 Il momentum richiede però di conservare un vettore `v` della stessa forma di
 ogni matrice o vettore di pesi. Per questo, quando si salva un checkpoint per
 continuare il training, un ottimizzatore con momentum dovrebbe salvare sia i
-pesi sia i relativi buffer `v`. La versione Basic usa SGD semplice e il resume salva e ricarica i pesi del
-modello. La versione Optimized conserva anche i buffer del Momentum.
+pesi sia i relativi buffer `v`. La versione Basic usa SGD semplice. La
+versione Optimized aggiunge i buffer del Momentum e la relativa serializzazione.
 
 ### Checkpoint, ultimo modello e modello migliore
 
@@ -828,27 +834,16 @@ Durante un training lungo è utile salvare il modello in punti intermedi. Un
 **checkpoint** è una fotografia dei pesi e dello stato necessario per
 continuare il lavoro.
 
-Il progetto mantiene due checkpoint distinti:
+In un training prolungato si possono conservare due stati distinti. Lo stato
+più recente permette di riprendere dall'ultimo aggiornamento, mentre quello
+con la validation loss migliore permette di recuperare il modello selezionato
+per la valutazione. Oltre ai pesi, metadati come il numero di epoche o step
+completati, lo stato dell'ottimizzatore e le loss aiutano a riprendere il lavoro
+in maniera riproducibile.
 
-- `transformer_model_latest.txt`: contiene i pesi dell'ultima epoca completata
-  ed è quello caricato da `--resume`;
-- `transformer_model.txt`: contiene i pesi dell'epoca con la validation loss più
-  bassa ed è quello usato da `predict`.
-
-Entrambi salvano anche alcuni metadati:
-
-- numero dell'ultima epoca completata;
-- numero dell'epoca migliore;
-- training loss;
-- validation loss, quando esiste.
-
-Questo permette a una nuova run di riprendere il conteggio globale delle
-epoche. Per esempio, dopo due epoche una run con `--resume --epochs 1` stampa
-`Inizio Epoca #3` invece di ricominciare da `#1`.
-
-Con un ottimizzatore dotato di momentum, nei checkpoint andrebbero salvati
-anche i buffer di momentum, come avviene nella versione Optimized. La versione
-Basic usa SGD semplice.
+Le implementazioni didattiche espongono metodi per serializzare e ricaricare i
+parametri tramite stream. I test numerici della versione Optimized verificano
+il round-trip in memoria.
 
 ### Come scegliere il numero di epoche
 
@@ -885,45 +880,14 @@ più per un certo numero di epoche consecutive, chiamato *patience*. Per
 esempio, con `patience = 5` si può interrompere dopo cinque epoche senza
 miglioramenti, mantenendo i pesi dell'epoca migliore.
 
-Nel progetto la validation è opzionale. Si può passare uno o più file con
-`--validation`; questi esempi vengono valutati dopo ogni epoca senza aggiornare
-i pesi. Per esempio:
+Si può anche fissare un limite di epoche o una soglia di training loss.
+Una soglia molto bassa sul training set può essere compatibile con
+l'overfitting, quindi la validation rimane importante per la selezione del
+modello. Il test set indipendente permette la valutazione finale.
 
-```text
-programma train dataset1 dataset2 --validation validation.txt --epochs N --patience 5
-```
-
-L'opzione `--validation` può essere ripetuta per concatenare più file. Il
-programma salva in memoria i pesi dell'epoca con la validation loss più bassa.
-Se la validation loss non migliora per `patience` epoche consecutive, il
-training termina e vengono ripristinati i pesi migliori.
-
-Il file di test dell'esempio viene usato da `predict` dopo il training e va considerato un
-vero test set, a meno che non venga passato esplicitamente a `--validation`.
-Non conviene usare ripetutamente il test set per decidere quante epoche
-scegliere. I programmi di training degli esempi offrono inoltre un criterio più semplice: si può
-interrompere il training quando la loss media sul training set scende sotto una
-soglia configurabile:
-
-```text
-programma train dataset1 dataset2 --epochs N --loss-threshold X
-```
-
-Per esempio, con `--loss-threshold 0.01` il programma completa l'epoca
-corrente e non ne avvia altre se la sua loss media è inferiore a `0.01`. Questa
-regola può evitare epoche inutili, ma guarda soltanto il training set: una loss
-molto bassa può essere anche un segnale di overfitting. Quando disponibile,
-l'early stopping basato sulla validation loss è quindi più affidabile.
-
-Il numero massimo di epoche resta configurabile con `--epochs N` e funziona
-come limite superiore: il training si ferma quando raggiunge `N` epoche oppure,
-prima, quando viene rispettata la soglia della loss.
-
-Con un dataset didattico piccolo si possono usare molte epoche. Su dataset di
-grandi dimensioni è ragionevole iniziare da poche epoche, osservare la loss e
-aumentare gradualmente. Il caso di studio Words ha oltre 700.000 esempi
-positivi e negativi nei tre split; una sola epoca completa di training può
-richiedere tempo, poiché l'implementazione elabora gli esempi uno alla volta.
+La demo di training ripete un solo esempio sintetico per rendere visibili i
+singoli aggiornamenti della loss. Per valutare generalizzazione e scelta delle
+epoche occorrerebbero esempi diversi per il training, la validation e il test.
 
 ### Mean pooling
 

@@ -63,6 +63,33 @@ void testProducts() {
     }
 }
 
+void testPositionalEncoding() {
+    PositionalEncoding encoding(4);
+    Matrix input(2, 4);
+    input.zero();
+    encoding.add(input);
+    close(input[0][0], 0.0);
+    close(input[0][1], 1.0);
+    close(input[0][2], 0.0);
+    close(input[0][3], 1.0);
+    close(input[1][0], std::sin(1.0));
+    close(input[1][1], std::cos(1.0));
+    close(input[1][2], std::sin(0.01));
+    close(input[1][3], std::cos(0.01));
+
+    const Matrix before = input;
+    input.resize(5, 4);
+    input.zero();
+    encoding.add(input);
+    for (std::size_t row = 0; row < before.rows(); ++row)
+        for (std::size_t column = 0; column < before.cols(); ++column)
+            close(input[row][column], before[row][column]);
+    close(input[4][0], std::sin(4.0));
+    close(input[4][1], std::cos(4.0));
+    close(input[4][2], std::sin(0.04));
+    close(input[4][3], std::cos(0.04));
+}
+
 struct Workspace {
     EncoderStackCache encoder;
     EncoderStackGradients gradients;
@@ -105,7 +132,7 @@ struct Model {
     }
 };
 
-// Extract parameter positions from the public checkpoint format, including
+// Extract parameter positions from the serialized component state, including
 // embeddings, LayerNorm affine parameters and classifier biases.
 struct Snapshot {
     std::vector<std::string> tokens;
@@ -135,7 +162,7 @@ struct Snapshot {
         }
         require(tokens.at(cursor++) == "CLASSIFIER", "classifier section");
         block(true); block(false);
-        require(cursor == tokens.size(), "unexpected checkpoint data");
+    require(cursor == tokens.size(), "unexpected serialized data");
     }
     double value(std::size_t index) const { return std::stod(tokens[slots[index]]); }
     std::string perturbed(std::size_t index, double delta) const {
@@ -188,7 +215,7 @@ void testBufferReuse(std::size_t heads) {
     Model loaded(heads);
     loaded.load(saved);
     close(loaded.loss(sequences[1], 1, work), model.loss(sequences[1], 1, work));
-    std::cout << "Buffer reuse (heads=" << heads << "): zero allocations after warmup; checkpoint round-trip OK\n";
+    std::cout << "Buffer reuse (heads=" << heads << "): zero allocations after warmup; parameter round-trip OK\n";
 }
 
 void testGenericTokenEmbedding() {
@@ -234,6 +261,7 @@ void testGenericTokenEmbedding() {
 int main() {
     try {
         testProducts();
+        testPositionalEncoding();
         testGenericTokenEmbedding();
         for (std::size_t heads : {1, 2}) {
             testGradients(heads);

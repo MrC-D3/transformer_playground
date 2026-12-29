@@ -1,6 +1,8 @@
 transformer_encoder
 transformer_encoder.exe
+transformer_demo
+transformer_demo.exe
 build/
 __pycache__/
 *.py[cod]
-/basic/models/
+/examples/words/models/

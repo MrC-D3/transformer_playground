@@ -2,7 +2,7 @@
 
 Questa pagina documenta la prima fase di ottimizzazione, condotta sul modello
 con embedding di dimensione 10. La configurazione successiva a due blocchi e
-due head e i relativi risultati sono descritti nel [diario di design](desing_log.md).
+due head e i relativi risultati sono descritti nel [diario di design](../examples/parentheses/docs/desing_log.md).
 
 ## Che cosa è cambiato
 
@@ -66,6 +66,9 @@ epoca salvata. I binari non sono intercambiabili tra macOS e Linux; i
 checkpoint testuali sì, a parità di architettura del modello.
 
 ## Misure ripetibili
+
+I comandi di compilazione, benchmark e test di questa guida si eseguono dalla
+cartella `examples/parentheses/`, dove si trovano i dataset e i checkpoint.
 
 Il benchmark usa directory temporanee e non modifica `models/`. Misura
 l'intero processo: lettura dei dataset, training, validation e salvataggio.

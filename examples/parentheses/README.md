@@ -1,24 +1,25 @@
-# Optimized — Transformer encoder e sperimentazione
+# Caso di studio — sequenze di parentesi
 
 Progetto didattico in C++17: classifica stringhe ASCII come parentesi
 bilanciate (`1`) o non bilanciate (`0`). Include forward pass, backpropagation,
 training, checkpoint e strumenti per generare e analizzare i dati.
 
-Fa parte del [Transformer Playground](../README.md) e sviluppa i concetti
-introdotti nella [versione Basic](../basic/README.md). La classificazione delle
-parentesi è usata come compito controllato per studiare la capacità del modello,
-gli effetti dei dati di training e le ottimizzazioni computazionali.
+Questo caso di studio usa il [core Optimized](../../optimized/transformer.hpp)
+del [Transformer Playground](../../README.md) e il suo
+[classificatore lineare](../../optimized/classification.hpp). L’adattatore
+[ASCII](../ascii_dataset.hpp) converte le sequenze in ID numerici per studiare
+capacità del modello, dati di training e ottimizzazioni computazionali.
 
 Il modello predefinito è il checkpoint a due head con oversampling ×2 in
 `models/transformer_model.txt`. Sul benchmark di sviluppo raggiunge 27.777/28.000
 (99,20%) e sul test standard 3.972/4.000 (99,30%). Tutte le sette categorie
 aggregate superano il 97%; i sottogruppi più difficili non tutti. Il benchmark
 è stato usato per guidare le prove e non è un test vergine. Vedi
-[_docs/desing_log.md](_docs/desing_log.md) per risultati e limiti.
+[diario di design](docs/desing_log.md) per risultati e limiti.
 
 ## Compilazione
 
-Serve un compilatore C++17 e `make`; Python 3 è necessario solo per tool e test.
+Dalla cartella `examples/parentheses/` serve un compilatore C++17 e `make`; Python 3 è necessario solo per tool e test.
 
 ```sh
 make m1                         # MacBook Air M1
@@ -98,7 +99,7 @@ Opzioni principali:
 - `--limit N`: legge al massimo N esempi da ciascun file.
 
 La validation guida l'early stopping. Il test va usato per valutare, non per
-scegliere epoche o iperparametri. Spiegazioni in [_docs/theory.md](_docs/theory.md).
+scegliere epoche o iperparametri. Spiegazioni in [teoria avanzata](../../docs/advanced_theory.md).
 
 ### Riprodurre il confronto ×1/×2
 
@@ -174,13 +175,16 @@ Un training nuovo usa una head per default: specificare `--heads 2` per la
 configurazione finale. La classificazione produce due logits.
 
 - `main.cpp`: CLI, dataset, training e checkpoint;
-- `transformer.hpp`: encoder, backpropagation e classificatore;
-- `_docs/theory.md`: concetti Transformer e training;
-- `_docs/todos.md`: possibili sviluppi;
-- `_docs/desing_log.md`: decisioni e risultati sperimentali;
-- `_docs/performance.md`: misure e uso del benchmark prestazionale;
+- `../ascii_dataset.hpp`: adattatore dei dataset testuali;
+- `../../optimized/transformer.hpp`: embedding, encoder e backpropagation;
+- `../../optimized/classification.hpp`: pooling e classificazione;
+- [Teoria avanzata](../../docs/advanced_theory.md): concetti Transformer e training;
+- `docs/todos.md`: possibili sviluppi dell’esperimento;
+- `docs/desing_log.md`: decisioni e risultati sperimentali;
+- [Prestazioni](../../docs/performance.md): misure e benchmark prestazionale;
 - `tools/`: generatori, analisi, benchmark e riproduzione del confronto;
-- `tools/tests/`: controlli numerici, dataset e CLI.
+- `tools/tests/`: verifiche dei dataset e della CLI;
+- `../../optimized/tests/numerics.cpp`: verifiche numeriche, gradienti e riuso dei buffer.
 
 Il programma è didattico: usa caratteri ASCII, training sequenziale e dataset
 caricati in RAM. L'attenzione ha costo quadratico nella lunghezza della sequenza.

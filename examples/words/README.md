@@ -1,4 +1,4 @@
-# Basic — Transformer encoder didattico
+# Caso di studio — classificazione di parole
 
 Questo progetto contiene un Transformer encoder didattico scritto interamente
 in C++. Il programma classifica parole ASCII in due classi: parola esistente
@@ -10,11 +10,12 @@ backpropagation.
 
 L'esempio è pensato per capire i passaggi fondamentali del modello, non per sostituire framework come PyTorch o TensorFlow.
 
-Fa parte del [Transformer Playground](../README.md). La versione
-[Optimized](../optimized/README.md) approfondisce multi-head attention,
-ottimizzazione, verifica dei gradienti e sperimentazione. La variante Basic
-mantiene la struttura minimale del codice e include la correzione del backward
-della LayerNorm documentata nella versione avanzata.
+Questo caso di studio usa il [core Basic](../../basic/transformer.hpp) del
+[Transformer Playground](../../README.md) e il suo
+[classificatore lineare](../../basic/classification.hpp). L’adattatore
+[ASCII](../ascii_dataset.hpp) trasforma ogni parola in una sequenza di ID numerici
+prima di passarla al modello. Il core include la correzione del backward
+della LayerNorm documentata nella [guida alle prestazioni](../../docs/performance.md).
 
 ## Requisiti
 
@@ -33,7 +34,7 @@ g++ -std=c++17 -Wall -Wextra -pedantic main.cpp -o transformer_encoder.exe
 
 Su Windows, il comando richiede che `g++` sia installato e disponibile nel `PATH`, per esempio tramite MinGW-w64.
 
-Su macOS o Linux, dalla cartella `basic/`, si può compilare ed eseguire una
+Su macOS o Linux, dalla cartella `examples/words/`, si può compilare ed eseguire una
 breve prova del training e dell'inferenza come segue.
 
 ```sh
@@ -373,8 +374,11 @@ validation loss.
 
 ## File del progetto
 
-- `main.cpp`: implementazione degli embedding ASCII, dell'encoder, del backward pass, del classificatore e del training;
-- `theory.md`: spiegazione teorica di Xavier initialization, loss, cross-entropy, pooling, cache, layer normalization, `gamma` e `beta`;
+- `main.cpp`: applicazione, training, valutazione e checkpoint;
+- `../ascii_dataset.hpp`: conversione delle parole in ID numerici;
+- `../../basic/transformer.hpp`: embedding, encoder e backward pass;
+- `../../basic/classification.hpp`: mean pooling e classificatore;
+- [Teoria generale](../../docs/theory.md): inizializzazione, loss, pooling, cache e layer normalization;
 - `datasets/training_set.txt`: dataset Morph-it! completo per il training;
 - `datasets/validation_set.txt`: dataset Morph-it! per validation loss ed early stopping;
 - `datasets/test_set.txt`: dataset Morph-it! per la valutazione finale;

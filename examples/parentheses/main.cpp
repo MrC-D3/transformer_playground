@@ -12,7 +12,8 @@
         --quiet
 */
 
-#include "transformer.hpp"
+#include "../../optimized/classification.hpp"
+#include "../ascii_dataset.hpp"
 
 #include <chrono>
 #include <filesystem>
@@ -23,11 +24,6 @@
 #include <unordered_set>
 #include <utility>
 
-struct Sample {
-    std::string word;
-    std::size_t label;
-};
-
 struct ModelMetadata {
     std::size_t completedEpochs = 0;
     std::size_t bestEpoch = 0;
@@ -36,41 +32,7 @@ struct ModelMetadata {
     bool hasValidationLoss = false;
 };
 
-bool loadDatasetFile(const std::string& path,
-                     std::vector<Sample>& dataset,
-                     std::size_t maximumSamples = 0) {
-    std::ifstream input(path);
-    if (!input) {
-        return false;
-    }
-
-    std::size_t sampleCount = 0;
-    if (!(input >> sampleCount) || sampleCount == 0) {
-        return false;
-    }
-
-    const std::size_t samplesToRead = maximumSamples == 0
-        ? sampleCount
-        : std::min(sampleCount, maximumSamples);
-    dataset.reserve(dataset.size() + samplesToRead);
-    for (std::size_t sampleIndex = 0; sampleIndex < samplesToRead; ++sampleIndex) {
-        std::size_t label = 0;
-        std::string word;
-        if (!(input >> label >> word) || word.empty() || label > 1) {
-            return false;
-        }
-
-        for (unsigned char character : word) {
-            if (character >= 128) {
-                return false;
-            }
-        }
-        dataset.push_back({std::move(word), label});
-    }
-    return true;
-}
-
-void evaluate(CharacterEmbedding& embedding,
+void evaluate(TokenEmbedding& embedding,
               EncoderStack& encoder,
               const LinearClassifier& classifier,
               const std::vector<Sample>& dataset,
@@ -80,14 +42,14 @@ void evaluate(CharacterEmbedding& embedding,
     ClassifierCache classifierCache;
     PositionalEncoding positions(encoder.modelSize());
     for (const Sample& sample : dataset) {
-        embedding.forwardWithClassificationToken(sample.word, cache.first.input);
+        embedding.forwardWithPrefixToken(sample.tokens, cache.first.input);
         positions.add(cache.first.input);
         const Matrix& encoded = encoder.forward(cache);
         std::size_t prediction = classifier.predictUsingClassificationToken(
             encoded, classifierCache);
         correct += prediction == sample.label ? 1 : 0;
         if (!quiet) {
-            std::cout << "Parola: " << sample.word
+            std::cout << "Parola: " << sample.text
                       << ", target: " << sample.label
                       << ", predizione: " << prediction << '\n';
         }
@@ -95,7 +57,7 @@ void evaluate(CharacterEmbedding& embedding,
     std::cout << "Accuratezza: " << correct << "/" << dataset.size() << '\n';
 }
 
-double evaluateLoss(const CharacterEmbedding& embedding,
+double evaluateLoss(const TokenEmbedding& embedding,
                     const EncoderStack& encoder,
                     const LinearClassifier& classifier,
                     const std::vector<Sample>& dataset) {
@@ -104,7 +66,7 @@ double evaluateLoss(const CharacterEmbedding& embedding,
     ClassifierCache classifierCache;
     PositionalEncoding positions(encoder.modelSize());
     for (const Sample& sample : dataset) {
-        embedding.forwardWithClassificationToken(sample.word, cache.first.input);
+        embedding.forwardWithPrefixToken(sample.tokens, cache.first.input);
         positions.add(cache.first.input);
         const Matrix& encoded = encoder.forward(cache);
         totalLoss += classifier.crossEntropyLossUsingClassificationToken(
@@ -136,7 +98,7 @@ bool readMetadata(std::istream& input, ModelMetadata& metadata) {
 }
 
 bool saveModel(const std::string& path,
-               const CharacterEmbedding& embedding,
+               const TokenEmbedding& embedding,
                const EncoderStack& encoder,
                const LinearClassifier& classifier,
                const ModelMetadata& metadata) {
@@ -160,7 +122,7 @@ bool saveModel(const std::string& path,
 }
 
 bool loadModel(const std::string& path,
-               CharacterEmbedding& embedding,
+               TokenEmbedding& embedding,
                EncoderStack& encoder,
                LinearClassifier& classifier,
                ModelMetadata& metadata) {
@@ -500,7 +462,7 @@ int main(int argc, char* argv[]) {
 
     std::vector<Sample> dataset;
     for (const std::string& datasetPath : datasetPaths) {
-        if (!loadDatasetFile(datasetPath, dataset, datasetLimit)) {
+        if (!loadAsciiDataset(datasetPath, dataset, datasetLimit)) {
             std::cerr << "Errore: impossibile leggere " << datasetPath
                       << ". Controllare il formato del dataset.\n";
             return 1;
@@ -509,7 +471,7 @@ int main(int argc, char* argv[]) {
 
     std::vector<Sample> validationDataset;
     for (const std::string& validationPath : validationPaths) {
-        if (!loadDatasetFile(validationPath, validationDataset, datasetLimit)) {
+        if (!loadAsciiDataset(validationPath, validationDataset, datasetLimit)) {
             std::cerr << "Errore: impossibile leggere il dataset di validation "
                       << validationPath << ". Controllare il formato del dataset.\n";
             return 1;
@@ -521,19 +483,19 @@ int main(int argc, char* argv[]) {
     std::size_t selectedCount = 0;
     if (!oversamplePath.empty()) {
         std::vector<Sample> selected;
-        if (!loadDatasetFile(oversamplePath, selected)) {
+        if (!loadAsciiDataset(oversamplePath, selected)) {
             std::cerr << "Errore: impossibile leggere il file --oversample.\n";
             return 1;
         }
         std::unordered_map<std::string, std::vector<std::size_t>> positions;
-        for (std::size_t i = 0; i < dataset.size(); ++i) positions[dataset[i].word].push_back(i);
+        for (std::size_t i = 0; i < dataset.size(); ++i) positions[dataset[i].text].push_back(i);
         std::unordered_set<std::string> seen, validationWords;
-        for (const Sample& sample : validationDataset) validationWords.insert(sample.word);
+        for (const Sample& sample : validationDataset) validationWords.insert(sample.text);
         for (const Sample& sample : selected) {
-            const auto found = positions.find(sample.word);
-            if (!seen.insert(sample.word).second || found == positions.end() ||
+            const auto found = positions.find(sample.text);
+            if (!seen.insert(sample.text).second || found == positions.end() ||
                 found->second.size() != 1 || dataset[found->second.front()].label != sample.label ||
-                validationWords.count(sample.word)) {
+                validationWords.count(sample.text)) {
                 std::cerr << "Errore: ogni esempio --oversample deve essere unico, presente una sola "
                              "volta nel training con la stessa label e assente dalla validation.\n";
                 return 1;
@@ -544,7 +506,6 @@ int main(int argc, char* argv[]) {
         selectedCount = selected.size();
     }
 
-    constexpr std::size_t asciiVocabularySize = 128;
     constexpr std::size_t embeddingSize = 16;
     constexpr std::size_t feedForwardSize = 20;
     if (attentionHeads > embeddingSize || embeddingSize % attentionHeads != 0) {
@@ -552,7 +513,7 @@ int main(int argc, char* argv[]) {
         return 1;
     }
 
-    CharacterEmbedding embedding(asciiVocabularySize, embeddingSize);
+    TokenEmbedding embedding(asciiVocabularySize, embeddingSize);
     EncoderStack encoder(embeddingSize, feedForwardSize, attentionHeads);
     LinearClassifier classifier(embeddingSize, 2);
     ModelMetadata latestMetadata;
@@ -614,7 +575,7 @@ int main(int argc, char* argv[]) {
         std::size_t bestEpoch = 0;
         bool bestModelIsFromPreviousRun = false;
         const std::size_t startingEpoch = continueFromLatest ? latestMetadata.completedEpochs : 0;
-        CharacterEmbedding bestEmbedding = embedding;
+        TokenEmbedding bestEmbedding = embedding;
         EncoderStack bestEncoder = encoder;
         LinearClassifier bestClassifier = classifier;
         ModelMetadata bestMetadata;
@@ -667,7 +628,7 @@ int main(int argc, char* argv[]) {
             double totalLoss = 0.0;
             for (std::size_t sampleIndex : order) {
                 const Sample& sample = dataset[sampleIndex];
-                embedding.forwardWithClassificationToken(sample.word, cache.first.input);
+                embedding.forwardWithPrefixToken(sample.tokens, cache.first.input);
                 positions.add(cache.first.input);
                 const Matrix& encoded = encoder.forward(cache);
 
@@ -677,8 +638,8 @@ int main(int argc, char* argv[]) {
                     gradientEncoded, momentumCoefficient);
                 const Matrix& gradientInput = encoder.backward(
                     cache, gradientEncoded, learningRate, gradients, momentumCoefficient);
-                embedding.backwardWithClassificationToken(
-                    sample.word, gradientInput, learningRate, embeddingGradient,
+                embedding.backwardWithPrefixToken(
+                    sample.tokens, gradientInput, learningRate, embeddingGradient,
                     momentumCoefficient);
                 totalLoss += loss;
             }

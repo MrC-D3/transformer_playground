@@ -28,7 +28,7 @@ metriche principali restano nel repository.
 - Il positional encoding sinusoidale semplificato è conservato per compatibilità
   con i checkpoint iniziali. Il relative position bias è stato provato, non ha
   migliorato i risultati ed è stato rimosso. Alternative e formule sono in
-  [theory.md](theory.md).
+  [teoria avanzata](../../../docs/advanced_theory.md).
 - Due blocchi encoder, FFN interna da 20, LayerNorm e residual connection sono
   rimasti invariati nel confronto finale.
 

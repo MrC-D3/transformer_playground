@@ -1,9 +1,11 @@
 # Teoria del Transformer e del training
 
-Questo documento parte dai concetti fondamentali e arriva all'implementazione
-di `basic/main.cpp`. L'esempio usa un Transformer encoder
-molto piccolo, scritto in C++ senza librerie esterne, che classifica parole
-ASCII come esistenti o non esistenti.
+Questo documento parte dai concetti fondamentali e arriva al
+[core Basic](../basic/transformer.hpp), un Transformer encoder scritto in C++
+senza librerie esterne. L'encoder elabora sequenze di identificativi numerici
+(`TokenSequence`) e restituisce rappresentazioni contestuali. La [demo](../basic/demo.cpp)
+mostra forward e backward con una sequenza numerica; i task di classificazione
+sono esempi applicativi separati, descritti nei rispettivi README.
 
 ## 1. AI, machine learning, deep learning e modelli linguistici
 
@@ -44,17 +46,27 @@ Nel caso testuale, ogni riga può rappresentare un token. Un token può essere
 una parola intera, una parte di parola, un segno di punteggiatura o un simbolo
 speciale. Non è necessariamente una parola completa.
 
-Nel progetto, i token sono i caratteri ASCII della parola. Ogni carattere viene
-convertito in una riga della tabella di character embedding:
+Il core riceve una sequenza di ID numerici. Ogni ID seleziona una riga di una
+tabella di token embedding. Per quattro dimensioni si possono osservare valori
+come questi.
 
 ```text
-'c' -> [0.2, -0.1, 0.7, ...]  // 10 dimensioni
-'a' -> [0.4,  0.3, 0.1, ...]
+257 -> [0.2, -0.1, 0.7, 0.5]
+  3 -> [0.4,  0.3, 0.1, -0.2]
 ```
 
-La tabella ha forma `128 × 10`: una riga per ogni carattere ASCII e dieci
-coordinate apprendibili per carattere. Non c'è un tokenizer linguistico o un
-vocabolario di parole; ogni carattere ASCII è direttamente un token.
+Per un vocabolario di `V` token e una dimensione `d_model`, la tabella ha forma
+`V × d_model`, con una riga apprendibile per ogni ID. La demo usa `V = 300` e
+`d_model = 4`. Negli esempi testuali un adattatore assegna gli ID ai caratteri
+ASCII; il core accetta gli ID di qualsiasi vocabolario configurato.
+
+L'interfaccia C++ rende esplicita questa distinzione.
+
+```cpp
+TokenEmbedding embedding(300, 4);
+TokenSequence tokens = {257, 3, 257, 42};
+Matrix input = positionalEncoding(embedding.forward(tokens));
+```
 
 ### Vettori e dimensioni
 
@@ -75,11 +87,7 @@ rappresentare pattern utili.
 
 ## 3. Embedding e posizione
 
-Nel testo un token id è soltanto un indice, per esempio:
-
-```text
-"gatto" -> 42
-```
+Un token ID è un indice assegnato dall'applicazione, per esempio `42`.
 
 Il modello usa l'id per recuperare una riga da una tabella di embedding:
 
@@ -90,9 +98,10 @@ embedding[42] -> [0.2, -0.7, 0.4, 1.1]
 L'embedding è la rappresentazione iniziale del token. Non indica la sua
 posizione nella sequenza.
 
-Nel codice, gli embedding hanno dimensione 10 e sono inizializzati casualmente
-con Xavier. Durante il training vengono aggiornate anche le righe relative ai
-caratteri usati nella parola.
+Nel codice, la dimensione degli embedding è configurabile e i pesi sono
+inizializzati con Xavier. Durante il training vengono aggiornate le righe
+relative agli ID usati nella sequenza. Le occorrenze ripetute dello stesso ID
+accumulano i rispettivi gradienti.
 
 ### Positional encoding
 
@@ -156,7 +165,7 @@ x_i -> q_i, k_i, v_i
 ```
 
 Il value è il contenuto offerto dal token nella sua rappresentazione corrente.
-Non è una proprietà fissa della parola: nei blocchi successivi la
+Non è una proprietà fissa del token: nei blocchi successivi la
 rappresentazione corrente contiene già informazioni contestuali.
 
 ### Punteggi e softmax
@@ -376,9 +385,11 @@ decoder genera il testo mancante, usando token speciali come `<extra_id_0>`.
 
 ## 11. Output, logits e classificazione
 
-L'encoder produce una rappresentazione per ogni riga. Per classificare
-l'intera sequenza, il progetto fa **mean pooling**: calcola la media delle
-rappresentazioni e ottiene un solo vettore.
+L'encoder produce una rappresentazione per ogni riga. Un output head può
+trasformare tale matrice in predizioni per token o per intere sequenze.
+Per classificare una sequenza, il **mean pooling** calcola la media delle
+rappresentazioni. È una delle tecniche del modulo di classificazione separato
+(`basic/classification.hpp`).
 
 Poi una output head trasforma quel vettore nello spazio delle risposte:
 
@@ -399,9 +410,10 @@ Se serve soltanto scegliere la classe più probabile, si può usare direttamente
 softmax serve per la cross-entropy durante il training e per interpretare le
 probabilità.
 
-La parola **vocabolario** vale solo per i modelli linguistici: in quel caso
-l'output head produce un logit per ogni token possibile. In un classificatore
-come questo produce invece un logit per ogni classe.
+Il vocabolario è l'insieme dei token rappresentabili in ingresso. In una head
+per la predizione del token successivo, l'output contiene un logit per ciascun
+token del vocabolario. Una head di classificazione produce un logit per
+ciascuna classe definita dal task.
 
 ## 12. Forward pass, training e inference
 
@@ -411,9 +423,10 @@ Il **forward pass** calcola un output partendo dall'input:
 input -> encoder -> pooling -> logits
 ```
 
-Durante il **training** si confrontano i logits con la classe corretta usando
-una loss. La backpropagation calcola i gradienti e un ottimizzatore aggiorna i
-pesi.
+Durante il **training** una funzione di loss misura la differenza tra l'output
+e l'obiettivo del task. La backpropagation calcola i gradienti e un ottimizzatore
+aggiorna i pesi. Il core riceve il gradiente rispetto al proprio output,
+indipendentemente dalla funzione di loss scelta.
 
 Durante l'**inference** si usano i pesi già appresi senza aggiornarli:
 
@@ -422,18 +435,19 @@ architettura + pesi addestrati -> modello utile
 architettura + pesi casuali     -> sola dimostrazione del calcolo
 ```
 
-Il progetto implementa entrambi i percorsi: `train` aggiorna i pesi e salva il
-modello; `predict` li carica e classifica il dataset di test.
+Gli esempi applicativi implementano entrambi i percorsi. `train` aggiorna i
+pesi e salva il modello; `predict` carica i pesi e valuta il dataset di test.
+Le demo numeriche mostrano anche un aggiornamento a partire da un gradiente
+esplicito, senza usare una head di classificazione.
 
 ## 13. Limiti dell'esempio
 
-Questo è un laboratorio didattico, non un LLM. In particolare:
+La versione Basic è un encoder didattico. Le sue caratteristiche sono:
 
-- usa una sola attention head;
-- usa un solo blocco encoder;
-- legge parole ASCII ma non usa un tokenizer linguistico;
-- usa una tabella di embedding `128 × 10`;
-- classifica un piccolo dataset di parole, non verifica un dizionario reale;
+- una sola attention head;
+- un solo blocco encoder;
+- una sequenza di ID numerici e un vocabolario configurabile;
+- una tabella di embedding con dimensioni configurabili;
 - non usa dropout, batching o maschere causali;
 - implementa il training manualmente e senza ottimizzatori avanzati;
 - è scritto con `std::vector`, quindi non è ottimizzato per modelli grandi.
@@ -455,9 +469,13 @@ vettori numerici
 
 ## 14. Mappa rapida tra concetti e codice
 
+Le operazioni dell'encoder sono in `basic/transformer.hpp`; mean pooling,
+logits e cross-entropy sono in `basic/classification.hpp`. Le funzioni di
+salvataggio complete e il caricamento dei dataset appartengono agli esempi.
+
 | Concetto | Dove compare |
 |---|---|
-| Character embedding | `CharacterEmbedding`, `embedding.forward` |
+| Token embedding | `TokenEmbedding`, `embedding.forward` |
 | Positional encoding | `positionalEncoding` |
 | Query, key, value | `cache.query`, `cache.key`, `cache.value` |
 | Self-attention | `cache.attentionScores`, `softmaxRows`, `cache.context` |
@@ -579,7 +597,7 @@ Xavier determina soltanto i valori iniziali. Non sostituisce il training: durant
 
 Xavier è particolarmente adatta alle funzioni di attivazione simmetriche, come `tanh`. Con `ReLU` si usa spesso la **He initialization**, che tiene conto del fatto che ReLU annulla i valori negativi.
 
-### Perché non usare direttamente scalari per i caratteri
+### ID scalari e vettori di embedding
 
 Se vogliamo classificare una stringa, possiamo assegnare un ID intero a ogni carattere:
 
@@ -634,10 +652,11 @@ In questo caso gli ID servono soltanto per recuperare le righe della tabella. Il
 
 Un'alternativa è il **one-hot encoding**, in cui ogni carattere è rappresentato da un vettore con un solo `1` e tutti gli altri valori uguali a zero. Il one-hot non introduce un ordine artificiale, ma ha dimensione pari al numero di caratteri e non contiene similarità apprese. Una matrice di embedding applicata a un vettore one-hot equivale, in pratica, a selezionare la riga corrispondente della tabella.
 
-Per una sequenza di caratteri il flusso corretto è quindi:
+Per una sequenza di simboli il flusso è il seguente. I caratteri sono solo un
+possibile insieme di simboli.
 
 ```text
-caratteri -> ID interi -> character embedding -> positional encoding -> Transformer
+elementi della sequenza -> ID interi -> token embedding -> positional encoding -> Transformer
 ```
 
 #### Come scegliere la dimensione degli embedding
@@ -678,8 +697,9 @@ training loss bassa, validation loss bassa
 -> buona capacità di apprendere e generalizzare
 ```
 
-Per questo esempio il vocabolario contiene 128 caratteri ASCII e la dimensione
-dell'embedding è fissata a `10`. Se l'embedding è anche l'input del Transformer,
+Nel [caso di studio Words](../examples/words/README.md) il vocabolario dei
+caratteri ASCII ha dimensione 128 e l'embedding ha dimensione `10`. È una
+configurazione dell'applicazione. Se l'embedding è anche l'input del Transformer,
 si imposta:
 
 ```text
@@ -689,10 +709,10 @@ embedding dimension = modelSize
 così non serve una proiezione aggiuntiva. Per esempio, una configurazione didattica potrebbe essere:
 
 ```text
-vocabolario: 128 caratteri ASCII
-embedding dimension: 10
-modelSize: 10
-feedForwardSize: 10
+vocabolario: 300 token
+embedding dimension: 4
+modelSize: 4
+feedForwardSize: 8
 ```
 
 La scelta finale dovrebbe essere la dimensione più piccola che raggiunge buone prestazioni sul validation set in modo stabile. In questo modo si limita il numero di parametri senza sacrificare la capacità del modello.
@@ -771,7 +791,7 @@ w_t = w_{t-1} - \eta g_t
 $$
 
 Dove `g_t` è il gradiente al passo `t` e `eta` è il learning rate. Questo
-aggiornamento può essere rumoroso, perché il gradiente di una singola parola
+aggiornamento può essere rumoroso, perché il gradiente di un singolo esempio
 può puntare in una direzione diversa da quello dell'esempio successivo.
 
 Il **momentum** aggiunge una memoria degli aggiornamenti precedenti. Una forma
@@ -799,8 +819,8 @@ L'effetto intuitivo è simile a una pallina che scende lungo una superficie:
 Il momentum richiede però di conservare un vettore `v` della stessa forma di
 ogni matrice o vettore di pesi. Per questo, quando si salva un checkpoint per
 continuare il training, un ottimizzatore con momentum dovrebbe salvare sia i
-pesi sia i relativi buffer `v`. Il progetto attuale non usa momentum, quindi il
-resume salva e ricarica soltanto i pesi del modello.
+pesi sia i relativi buffer `v`. La versione Basic usa SGD semplice e il resume salva e ricarica i pesi del
+modello. La versione Optimized conserva anche i buffer del Momentum.
 
 ### Checkpoint, ultimo modello e modello migliore
 
@@ -827,8 +847,8 @@ epoche. Per esempio, dopo due epoche una run con `--resume --epochs 1` stampa
 `Inizio Epoca #3` invece di ricominciare da `#1`.
 
 Con un ottimizzatore dotato di momentum, nei checkpoint andrebbero salvati
-anche i buffer di momentum. Nel progetto attuale non sono necessari perché
-viene usata la SGD semplice.
+anche i buffer di momentum, come avviene nella versione Optimized. La versione
+Basic usa SGD semplice.
 
 ### Come scegliere il numero di epoche
 
@@ -878,10 +898,10 @@ programma salva in memoria i pesi dell'epoca con la validation loss più bassa.
 Se la validation loss non migliora per `patience` epoche consecutive, il
 training termina e vengono ripristinati i pesi migliori.
 
-`test_data.txt` viene usato da `predict` dopo il training e va considerato un
+Il file di test dell'esempio viene usato da `predict` dopo il training e va considerato un
 vero test set, a meno che non venga passato esplicitamente a `--validation`.
 Non conviene usare ripetutamente il test set per decidere quante epoche
-scegliere. Il progetto offre inoltre un criterio più semplice: si può
+scegliere. I programmi di training degli esempi offrono inoltre un criterio più semplice: si può
 interrompere il training quando la loss media sul training set scende sotto una
 soglia configurabile:
 
@@ -899,12 +919,11 @@ Il numero massimo di epoche resta configurabile con `--epochs N` e funziona
 come limite superiore: il training si ferma quando raggiunge `N` epoche oppure,
 prima, quando viene rispettata la soglia della loss.
 
-Con il dataset didattico piccolo si possono usare molte epoche. Con le oltre
-700.000 parole Morph-it! positive e negative è più ragionevole iniziare da
-`1` o poche epoche, osservare la loss e poi aumentare gradualmente se il
-modello non ha ancora imparato. Anche una sola epoca sul dataset completo può
-richiedere molto tempo con questa implementazione, perché gli esempi vengono
-processati uno alla volta e senza batch.
+Con un dataset didattico piccolo si possono usare molte epoche. Su dataset di
+grandi dimensioni è ragionevole iniziare da poche epoche, osservare la loss e
+aumentare gradualmente. Il caso di studio Words ha oltre 700.000 esempi
+positivi e negativi nei tre split; una sola epoca completa di training può
+richiedere tempo, poiché l'implementazione elabora gli esempi uno alla volta.
 
 ### Mean pooling
 
@@ -945,12 +964,14 @@ struct EncoderCache {
     Matrix context;
     Matrix attentionResidual;
     Matrix attentionNormalized;
+    std::vector<double> attentionInverseStdDeviations;
     Matrix normalizedAttention;
     Matrix feedForwardInput;
     Matrix feedForward;
     Matrix feedForwardOutput;
     Matrix outputResidual;
     Matrix outputNormalized;
+    std::vector<double> outputInverseStdDeviations;
     Matrix output;
 };
 ```

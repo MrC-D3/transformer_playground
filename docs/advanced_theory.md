@@ -1,8 +1,10 @@
 # Teoria essenziale del Transformer
 
-Questa guida introduce i concetti usati dal classificatore C++ del progetto.
-Il modello tratta ogni carattere ASCII come un token e decide se una sequenza
-di parentesi è valida.
+Questa guida descrive i concetti approfonditi nel [core Optimized](../optimized/transformer.hpp),
+che elabora sequenze generiche di identificativi numerici con embedding, più
+blocchi encoder e multi-head attention. La [demo numerica](../optimized/demo.cpp)
+mostra forward e backward. Il [caso di studio Parentheses](../examples/parentheses/README.md)
+applica questi concetti alla classificazione delle sequenze.
 
 ## 1. AI e reti neurali
 
@@ -66,13 +68,13 @@ e [ricostruzione del lavoro del gruppo con testimonianze degli autori](https://w
 
 Un Transformer riceve una matrice: una riga per token, una colonna per ogni
 coordinata della sua rappresentazione. Nel testo un token può essere una
-parola, un pezzo di parola, un segno o un carattere. In questo progetto è un
-carattere ASCII.
+parola, un pezzo di parola, un segno o un carattere. Nell'API del core, i token
+sono ID numerici, definiti dall'applicazione.
 
-Una tabella di embedding associa a ogni ID un vettore apprendibile. Con il
-vocabolario minimo `(` e `)` e dimensione `D`, contiene due vettori, quindi ha
-forma `2 × D`: non memorizza tutte le `N^D` combinazioni possibili dei valori.
-Due occorrenze dello stesso carattere condividono l'embedding iniziale.
+Una tabella di embedding associa a ogni ID un vettore apprendibile. Con un
+vocabolario di `V` ID e dimensione `D`, contiene `V` vettori e ha forma `V × D`.
+Due occorrenze dello stesso ID condividono l'embedding iniziale. La dimensione
+del vocabolario si configura quando si crea `TokenEmbedding`.
 
 Le colonne sono coordinate comuni a tutti i token. Nei dati grezzi possono
 significare, per esempio, altezza e peso; negli embedding sono di solito
@@ -156,7 +158,7 @@ In multi-head attention, le viste vengono concatenate e ricombinate:
 output = Concat(head_1, ..., head_h) W_O
 ```
 
-Nel progetto `d_model=16`. Con due head, ciascuna lavora su 8 dimensioni e la
+Nel checkpoint del caso di studio Parentheses `d_model=16`. Con due head, ciascuna lavora su 8 dimensioni e la
 concatenazione torna a 16; con una head, essa usa 16 dimensioni. In generale
 `d_model = head_count × head_dimension` è una scelta comune, non una legge
 matematica. Qui mantiene semplice la concatenazione e compatibile il risultato
@@ -202,8 +204,9 @@ combinazioni apprese; non si può dire che ReLU sappia autonomamente cosa sia
 irrilevante. L'attenzione mescola informazione fra token, la FFN la rielabora
 localmente.
 
-I modelli impilano più blocchi con pesi distinti. Il modello finale del progetto
-ha due blocchi encoder, `d_model=16`, FFN interna da 20 e due head da 8.
+I modelli impilano più blocchi con pesi distinti. Il core Optimized mette a disposizione uno stack di due blocchi con dimensioni
+e numero di head configurabili. Il checkpoint del caso di studio Parentheses
+usa `d_model=16`, FFN interna da 20 e due head da 8.
 
 ## 6. Encoder, decoder e modelli noti
 
@@ -232,8 +235,15 @@ serve un solo vettore.
   esso informazioni utili alla classificazione; richiede che il training impari
   a usarlo.
 
-Il modello usa `[CLS]`. Un classificatore lineare produce un **logit** per
-classe. I logits sono punteggi non normalizzati; `argmax` sceglie la classe.
+Il modulo di classificazione avanzato supporta entrambe le forme di pooling.
+Il core dispone di un prefisso apprendibile, che il caso di studio usa come
+`[CLS]`. L'interfaccia `forwardWithPrefixToken` inserisce tale rappresentazione
+prima della sequenza; per preservare la compatibilità, i checkpoint mantengono
+i nomi storici delle sezioni `CLASSIFICATION_TOKEN` e
+`MOMENTUM_CLASSIFICATION_TOKEN`.
+
+Un classificatore lineare produce un **logit** per classe. I logits sono
+punteggi non normalizzati; `argmax` sceglie la classe.
 Softmax li trasforma in probabilità, utile per la cross-entropy e
 l'interpretazione, ma non necessaria per trovare il massimo.
 
@@ -320,11 +330,12 @@ sono direttamente confrontabili.
 
 ### Generalizzare la lunghezza e memoria ricorrente
 
-Un modello che va bene su sequenze fino a 32 token non è per questo garantito
-su sequenze più lunghe. Aumentare la lunghezza di training può spostare il
-limite senza insegnare una regola valida per ogni lunghezza. Per le parentesi
-occorre mantenere il bilanciamento corrente e ricordare se un prefisso è già
-invalido.
+La generalizzazione a lunghezze superiori a quelle viste nel training va
+verificata sperimentalmente. Aumentare la lunghezza di training può spostare il
+limite senza insegnare una regola valida per ogni lunghezza. Il
+[caso di studio Parentheses](../examples/parentheses/docs/desing_log.md) illustra
+il problema su sequenze fino a 32 token, nelle quali occorre ricordare sia il
+bilanciamento corrente sia l'eventuale invalidità di un prefisso.
 
 Una RNN aggiorna uno stato a ogni token (`h_t = f(x_t,h_(t-1))`); GRU e LSTM
 aggiungono porte per controllare cosa conservare. È naturale per un contatore,
@@ -359,8 +370,8 @@ lineare, perché può aggiungere uno spostamento.
 - **ALiBi**: applica allo score una penalità che cresce con la distanza.
 - **Bias relativo T5**: usa distanze discrete raggruppate in bucket.
 
-Il relative position bias è stato provato nel progetto e poi rimosso dopo i
-risultati negativi. Un encoding relativo può rendere più riutilizzabili le
+Il relative position bias è stato provato nel caso di studio Parentheses e
+poi rimosso dopo i risultati negativi. Un encoding relativo può rendere più riutilizzabili le
 relazioni a distanze simili, ma non dà al modello un contatore illimitato.
 
 Si può anche normalizzare una distanza rispetto alla lunghezza totale `L`:

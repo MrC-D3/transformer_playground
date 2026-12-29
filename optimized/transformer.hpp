@@ -1,7 +1,8 @@
 #pragma once
 
+#include "../common/token_sequence.hpp"
+
 #include <algorithm>
-#include <array>
 #include <cassert>
 #include <cmath>
 #include <cstddef>
@@ -297,125 +298,147 @@ inline void layerNormBackward(const Matrix& normalized, const std::vector<Scalar
     }
 }
 
-class CharacterEmbedding {
+class TokenEmbedding {
 public:
-    CharacterEmbedding(std::size_t vocabularySize, std::size_t embeddingSize) {
+    TokenEmbedding(std::size_t vocabularySize, std::size_t embeddingSize)
+        : seen_(vocabularySize, false), touched_(vocabularySize) {
+        if (vocabularySize == 0 || embeddingSize == 0) {
+            throw std::invalid_argument("Embedding dimensions must be positive");
+        }
         std::mt19937 generator(44);
         weights_ = makeWeights(vocabularySize, embeddingSize, generator);
-        const Matrix classificationToken = makeWeights(1, embeddingSize, generator);
-        classificationToken_.assign(classificationToken[0],
-                                    classificationToken[0] + embeddingSize);
+        const Matrix prefixToken = makeWeights(1, embeddingSize, generator);
+        prefixToken_.assign(prefixToken[0], prefixToken[0] + embeddingSize);
         velocity_.resize(vocabularySize, embeddingSize);
         velocity_.zero();
-        classificationTokenVelocity_.assign(embeddingSize, Scalar(0));
-        assert(vocabularySize == 128);
+        prefixTokenVelocity_.assign(embeddingSize, Scalar(0));
     }
-    void forward(const std::string& word, Matrix& result) const {
-        result.resize(word.size(), weights_.cols());
-        for (std::size_t position = 0; position < word.size(); ++position) {
-            const auto character = static_cast<unsigned char>(word[position]);
-            std::copy_n(weights_[character], weights_.cols(), result[position]);
+    void forward(const TokenSequence& tokens, Matrix& result) const {
+        validateTokens(tokens);
+        result.resize(tokens.size(), weights_.cols());
+        for (std::size_t position = 0; position < tokens.size(); ++position) {
+            std::copy_n(weights_[tokens[position]], weights_.cols(), result[position]);
         }
     }
-    void forwardWithClassificationToken(const std::string& word, Matrix& result) const {
-        result.resize(word.size() + 1, weights_.cols());
-        std::copy(classificationToken_.begin(), classificationToken_.end(), result[0]);
-        for (std::size_t position = 0; position < word.size(); ++position) {
-            const auto character = static_cast<unsigned char>(word[position]);
-            std::copy_n(weights_[character], weights_.cols(), result[position + 1]);
+    void forwardWithPrefixToken(const TokenSequence& tokens, Matrix& result) const {
+        validateTokens(tokens);
+        result.resize(tokens.size() + 1, weights_.cols());
+        std::copy(prefixToken_.begin(), prefixToken_.end(), result[0]);
+        for (std::size_t position = 0; position < tokens.size(); ++position) {
+            std::copy_n(weights_[tokens[position]], weights_.cols(), result[position + 1]);
         }
     }
-    void backward(const std::string& word, const Matrix& gradient,
+    void backward(const TokenSequence& tokens, const Matrix& gradient,
                   Scalar learningRate, Matrix& scratch,
                   Scalar momentumCoefficient = Scalar(0)) {
-        backwardWord(word, gradient, 0, learningRate, scratch, momentumCoefficient);
+        validateGradient(tokens, gradient, 0);
+        backwardTokens(tokens, gradient, 0, learningRate, scratch, momentumCoefficient);
     }
-    void backwardWithClassificationToken(const std::string& word, const Matrix& gradient,
-                                         Scalar learningRate, Matrix& scratch,
-                                         Scalar momentumCoefficient = Scalar(0)) {
+    void backwardWithPrefixToken(const TokenSequence& tokens, const Matrix& gradient,
+                                 Scalar learningRate, Matrix& scratch,
+                                 Scalar momentumCoefficient = Scalar(0)) {
+        validateGradient(tokens, gradient, 1);
         for (std::size_t dimension = 0; dimension < weights_.cols(); ++dimension) {
-            classificationTokenVelocity_[dimension] = momentumCoefficient
-                * classificationTokenVelocity_[dimension]
+            prefixTokenVelocity_[dimension] = momentumCoefficient
+                * prefixTokenVelocity_[dimension]
                 + (Scalar(1) - momentumCoefficient) * gradient[0][dimension];
-            classificationToken_[dimension] -= learningRate * classificationTokenVelocity_[dimension];
+            prefixToken_[dimension] -= learningRate * prefixTokenVelocity_[dimension];
         }
-        backwardWord(word, gradient, 1, learningRate, scratch, momentumCoefficient);
+        backwardTokens(tokens, gradient, 1, learningRate, scratch, momentumCoefficient);
     }
     bool save(std::ostream& output) const {
         output << "EMBEDDING\n";
         writeMatrix(output, weights_);
+        // Keep the checkpoint section names for existing experiment weights.
         output << "CLASSIFICATION_TOKEN\n";
-        writeVector(output, classificationToken_);
+        writeVector(output, prefixToken_);
         return output.good();
     }
     bool load(std::istream& input) {
         std::string section;
         Matrix weights(weights_.rows(), weights_.cols());
-        std::vector<Scalar> classificationToken(classificationToken_.size());
+        std::vector<Scalar> prefixToken(prefixToken_.size());
         if (!(input >> section) || section != "EMBEDDING" || !readMatrix(input, weights) ||
             !(input >> section) || section != "CLASSIFICATION_TOKEN" ||
-            !readVector(input, classificationToken)) return false;
+            !readVector(input, prefixToken)) return false;
         weights_ = std::move(weights);
-        classificationToken_ = std::move(classificationToken);
+        prefixToken_ = std::move(prefixToken);
         return true;
     }
     bool saveMomentum(std::ostream& output) const {
         output << "MOMENTUM_EMBEDDING\n";
         writeMatrix(output, velocity_);
         output << "MOMENTUM_CLASSIFICATION_TOKEN\n";
-        writeVector(output, classificationTokenVelocity_);
+        writeVector(output, prefixTokenVelocity_);
         return output.good();
     }
     bool loadMomentum(std::istream& input) {
         std::string section;
         Matrix velocity(velocity_.rows(), velocity_.cols());
-        std::vector<Scalar> classificationTokenVelocity(classificationTokenVelocity_.size());
+        std::vector<Scalar> prefixTokenVelocity(prefixTokenVelocity_.size());
         if (!(input >> section) || section != "MOMENTUM_EMBEDDING" ||
             !readMatrix(input, velocity) || !(input >> section) ||
             section != "MOMENTUM_CLASSIFICATION_TOKEN" ||
-            !readVector(input, classificationTokenVelocity)) return false;
+            !readVector(input, prefixTokenVelocity)) return false;
         velocity_ = std::move(velocity);
-        classificationTokenVelocity_ = std::move(classificationTokenVelocity);
+        prefixTokenVelocity_ = std::move(prefixTokenVelocity);
         return true;
     }
     void resetMomentum() {
         velocity_.zero();
-        std::fill(classificationTokenVelocity_.begin(), classificationTokenVelocity_.end(), Scalar(0));
+        std::fill(prefixTokenVelocity_.begin(), prefixTokenVelocity_.end(), Scalar(0));
     }
 
 private:
-    void backwardWord(const std::string& word, const Matrix& gradient,
-                      std::size_t gradientOffset, Scalar learningRate, Matrix& scratch,
-                      Scalar momentumCoefficient) {
-        scratch.resize(weights_.rows(), weights_.cols());
-        std::array<bool, 128> seen{};
-        std::array<unsigned char, 128> touched{};
-        std::size_t count = 0;
-        for (std::size_t position = 0; position < word.size(); ++position) {
-            const auto character = static_cast<unsigned char>(word[position]);
-            if (!seen[character]) {
-                seen[character] = true;
-                touched[count++] = character;
-                std::fill_n(scratch[character], weights_.cols(), Scalar(0));
-            }
-            for (std::size_t dimension = 0; dimension < weights_.cols(); ++dimension) {
-                scratch[character][dimension] += gradient[position + gradientOffset][dimension];
-            }
-        }
-        // Update only the distinct characters seen in this word.
-        for (std::size_t i = 0; i < count; ++i) {
-            const auto character = touched[i];
-            for (std::size_t dimension = 0; dimension < weights_.cols(); ++dimension) {
-                velocity_[character][dimension] = momentumCoefficient * velocity_[character][dimension]
-                    + (Scalar(1) - momentumCoefficient) * scratch[character][dimension];
-                weights_[character][dimension] -= learningRate * velocity_[character][dimension];
+    void validateTokens(const TokenSequence& tokens) const {
+        for (TokenId token : tokens) {
+            if (token >= weights_.rows()) {
+                throw std::out_of_range("Token ID is outside the embedding vocabulary");
             }
         }
     }
+
+    void validateGradient(const TokenSequence& tokens, const Matrix& gradient,
+                          std::size_t offset) const {
+        validateTokens(tokens);
+        if (gradient.rows() != tokens.size() + offset || gradient.cols() != weights_.cols()) {
+            throw std::invalid_argument("Embedding gradient has the wrong shape");
+        }
+    }
+
+    void backwardTokens(const TokenSequence& tokens, const Matrix& gradient,
+                        std::size_t gradientOffset, Scalar learningRate, Matrix& scratch,
+                        Scalar momentumCoefficient) {
+        scratch.resize(weights_.rows(), weights_.cols());
+        std::size_t count = 0;
+        for (std::size_t position = 0; position < tokens.size(); ++position) {
+            const TokenId token = tokens[position];
+            if (!seen_[token]) {
+                seen_[token] = true;
+                touched_[count++] = token;
+                std::fill_n(scratch[token], weights_.cols(), Scalar(0));
+            }
+            for (std::size_t dimension = 0; dimension < weights_.cols(); ++dimension) {
+                scratch[token][dimension] += gradient[position + gradientOffset][dimension];
+            }
+        }
+        // Update only the distinct token IDs in this sequence.
+        for (std::size_t i = 0; i < count; ++i) {
+            const TokenId token = touched_[i];
+            for (std::size_t dimension = 0; dimension < weights_.cols(); ++dimension) {
+                velocity_[token][dimension] = momentumCoefficient * velocity_[token][dimension]
+                    + (Scalar(1) - momentumCoefficient) * scratch[token][dimension];
+                weights_[token][dimension] -= learningRate * velocity_[token][dimension];
+            }
+            seen_[token] = false;
+        }
+    }
     Matrix weights_;
-    std::vector<Scalar> classificationToken_;
+    std::vector<Scalar> prefixToken_;
     Matrix velocity_;
-    std::vector<Scalar> classificationTokenVelocity_;
+    std::vector<Scalar> prefixTokenVelocity_;
+    std::vector<bool> seen_;
+    TokenSequence touched_;
 };
 
 struct EncoderCache {
@@ -768,173 +791,4 @@ public:
 private:
     Encoder first_;
     Encoder second_;
-};
-
-struct ClassifierCache {
-    std::vector<Scalar> features, logits, probabilities, gradientFeatures;
-};
-
-class LinearClassifier {
-public:
-    LinearClassifier(std::size_t inputSize, std::size_t numberOfClasses)
-        : biases_(numberOfClasses, Scalar(0)) {
-        std::mt19937 generator(43);
-        weights_ = makeWeights(inputSize, numberOfClasses, generator);
-        velocityWeights_.resize(inputSize, numberOfClasses);
-        velocityBiases_.assign(numberOfClasses, Scalar(0));
-    }
-
-    void train(const Matrix& encoded, std::size_t target, Scalar learningRate,
-               double& loss, ClassifierCache& cache, Matrix& gradientEncoded,
-               Scalar momentumCoefficient = Scalar(0)) {
-        loss = crossEntropyLoss(encoded, target, cache);
-        cache.gradientFeatures.assign(weights_.rows(), Scalar(0));
-        for (std::size_t classIndex = 0; classIndex < biases_.size(); ++classIndex) {
-            const Scalar gradient = cache.probabilities[classIndex] - Scalar(classIndex == target);
-            for (std::size_t feature = 0; feature < weights_.rows(); ++feature) {
-                cache.gradientFeatures[feature] += weights_[feature][classIndex] * gradient;
-                const Scalar gradientWeight = cache.features[feature] * gradient;
-                velocityWeights_[feature][classIndex] = momentumCoefficient
-                    * velocityWeights_[feature][classIndex]
-                    + (Scalar(1) - momentumCoefficient) * gradientWeight;
-                weights_[feature][classIndex] -= learningRate * velocityWeights_[feature][classIndex];
-            }
-            velocityBiases_[classIndex] = momentumCoefficient * velocityBiases_[classIndex]
-                + (Scalar(1) - momentumCoefficient) * gradient;
-            biases_[classIndex] -= learningRate * velocityBiases_[classIndex];
-        }
-        gradientEncoded.resize(encoded.rows(), encoded.cols());
-        const Scalar inverseLength = Scalar(1) / static_cast<Scalar>(encoded.rows());
-        for (std::size_t row = 0; row < encoded.rows(); ++row) {
-            for (std::size_t feature = 0; feature < encoded.cols(); ++feature) {
-                gradientEncoded[row][feature] = cache.gradientFeatures[feature] * inverseLength;
-            }
-        }
-    }
-
-    void trainUsingClassificationToken(const Matrix& encoded, std::size_t target,
-                                       Scalar learningRate, double& loss,
-                                       ClassifierCache& cache, Matrix& gradientEncoded,
-                                       Scalar momentumCoefficient = Scalar(0)) {
-        loss = crossEntropyLossUsingClassificationToken(encoded, target, cache);
-        cache.gradientFeatures.assign(weights_.rows(), Scalar(0));
-        for (std::size_t classIndex = 0; classIndex < biases_.size(); ++classIndex) {
-            const Scalar gradient = cache.probabilities[classIndex] - Scalar(classIndex == target);
-            for (std::size_t feature = 0; feature < weights_.rows(); ++feature) {
-                cache.gradientFeatures[feature] += weights_[feature][classIndex] * gradient;
-                const Scalar gradientWeight = cache.features[feature] * gradient;
-                velocityWeights_[feature][classIndex] = momentumCoefficient
-                    * velocityWeights_[feature][classIndex]
-                    + (Scalar(1) - momentumCoefficient) * gradientWeight;
-                weights_[feature][classIndex] -= learningRate * velocityWeights_[feature][classIndex];
-            }
-            velocityBiases_[classIndex] = momentumCoefficient * velocityBiases_[classIndex]
-                + (Scalar(1) - momentumCoefficient) * gradient;
-            biases_[classIndex] -= learningRate * velocityBiases_[classIndex];
-        }
-        gradientEncoded.resize(encoded.rows(), encoded.cols());
-        gradientEncoded.zero();
-        for (std::size_t feature = 0; feature < encoded.cols(); ++feature) {
-            gradientEncoded[0][feature] = cache.gradientFeatures[feature];
-        }
-    }
-
-    double crossEntropyLoss(const Matrix& encoded, std::size_t target, ClassifierCache& cache) const {
-        predictLogits(encoded, cache);
-        cache.probabilities = cache.logits;
-        softmaxInPlace(cache.probabilities.data(), cache.probabilities.size());
-        return -std::log(std::max(cache.probabilities[target], Scalar(1e-12)));
-    }
-    double crossEntropyLossUsingClassificationToken(const Matrix& encoded,
-                                                    std::size_t target,
-                                                    ClassifierCache& cache) const {
-        predictLogitsUsingClassificationToken(encoded, cache);
-        cache.probabilities = cache.logits;
-        softmaxInPlace(cache.probabilities.data(), cache.probabilities.size());
-        return -std::log(std::max(cache.probabilities[target], Scalar(1e-12)));
-    }
-    std::size_t predict(const Matrix& encoded, ClassifierCache& cache) const {
-        predictLogits(encoded, cache);
-        return static_cast<std::size_t>(std::distance(cache.logits.begin(),
-            std::max_element(cache.logits.begin(), cache.logits.end())));
-    }
-    std::size_t predictUsingClassificationToken(const Matrix& encoded,
-                                                ClassifierCache& cache) const {
-        predictLogitsUsingClassificationToken(encoded, cache);
-        return static_cast<std::size_t>(std::distance(cache.logits.begin(),
-            std::max_element(cache.logits.begin(), cache.logits.end())));
-    }
-    bool save(std::ostream& output) const {
-        output << "CLASSIFIER\n";
-        writeMatrix(output, weights_);
-        writeVector(output, biases_);
-        return output.good();
-    }
-    bool load(std::istream& input) {
-        std::string section;
-        Matrix weights(weights_.rows(), weights_.cols());
-        std::vector<Scalar> biases(biases_.size());
-        if (!(input >> section) || section != "CLASSIFIER" ||
-            !readMatrix(input, weights) || !readVector(input, biases)) return false;
-        weights_ = std::move(weights);
-        biases_ = std::move(biases);
-        return true;
-    }
-    bool saveMomentum(std::ostream& output) const {
-        output << "MOMENTUM_CLASSIFIER\n";
-        writeMatrix(output, velocityWeights_);
-        writeVector(output, velocityBiases_);
-        return output.good();
-    }
-    bool loadMomentum(std::istream& input) {
-        std::string section;
-        Matrix velocityWeights(velocityWeights_.rows(), velocityWeights_.cols());
-        std::vector<Scalar> velocityBiases(velocityBiases_.size());
-        if (!(input >> section) || section != "MOMENTUM_CLASSIFIER" ||
-            !readMatrix(input, velocityWeights) || !readVector(input, velocityBiases)) return false;
-        velocityWeights_ = std::move(velocityWeights);
-        velocityBiases_ = std::move(velocityBiases);
-        return true;
-    }
-    void resetMomentum() {
-        velocityWeights_.zero();
-        std::fill(velocityBiases_.begin(), velocityBiases_.end(), Scalar(0));
-    }
-
-private:
-    void predictLogits(const Matrix& encoded, ClassifierCache& cache) const {
-        cache.features.assign(encoded.cols(), Scalar(0));
-        for (std::size_t row = 0; row < encoded.rows(); ++row) {
-            for (std::size_t column = 0; column < encoded.cols(); ++column) {
-                cache.features[column] += encoded[row][column];
-            }
-        }
-        const Scalar inverseLength = Scalar(1) / static_cast<Scalar>(encoded.rows());
-        for (Scalar& value : cache.features) value *= inverseLength;
-        predictLogitsFromFeatures(cache.features, cache);
-    }
-
-    void predictLogitsUsingClassificationToken(const Matrix& encoded,
-                                               ClassifierCache& cache) const {
-        cache.features.assign(encoded[0], encoded[0] + encoded.cols());
-        predictLogitsFromFeatures(cache.features, cache);
-    }
-
-    void predictLogitsFromFeatures(const std::vector<Scalar>& features,
-                                   ClassifierCache& cache) const {
-        cache.logits.assign(biases_.size(), Scalar(0));
-        for (std::size_t feature = 0; feature < weights_.rows(); ++feature) {
-            for (std::size_t classIndex = 0; classIndex < biases_.size(); ++classIndex) {
-                cache.logits[classIndex] += features[feature] * weights_[feature][classIndex];
-            }
-        }
-        for (std::size_t classIndex = 0; classIndex < biases_.size(); ++classIndex) {
-            cache.logits[classIndex] += biases_[classIndex];
-        }
-    }
-
-    Matrix weights_;
-    std::vector<Scalar> biases_;
-    Matrix velocityWeights_;
-    std::vector<Scalar> velocityBiases_;
 };

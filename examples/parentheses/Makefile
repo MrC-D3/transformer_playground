@@ -2,6 +2,8 @@ CXX ?= c++
 PROFILE ?= portable
 PRECISION ?= float
 TARGET = build/$(PROFILE)-$(PRECISION)/transformer_encoder
+CORE_HEADERS = ../../optimized/transformer.hpp ../../optimized/classification.hpp ../../common/token_sequence.hpp
+NUMERICS_SOURCE = ../../optimized/tests/numerics.cpp
 COMMON_FLAGS = -std=c++17 -O3 -DNDEBUG -Wall -Wextra -Wpedantic -flto -fno-math-errno
 
 ifeq ($(PROFILE),m1)
@@ -22,7 +24,7 @@ endif
 .PHONY: all m1 pi1 test benchmark
 all: $(TARGET)
 
-$(TARGET): main.cpp transformer.hpp Makefile
+$(TARGET): main.cpp ../ascii_dataset.hpp $(CORE_HEADERS) Makefile
 	mkdir -p $(dir $@)
 	$(CXX) $(COMMON_FLAGS) $(ARCH_FLAGS) $(PRECISION_FLAGS) $(CPPFLAGS) $(CXXFLAGS) main.cpp $(LDFLAGS) $(LDLIBS) -o $@
 
@@ -32,9 +34,9 @@ m1:
 pi1:
 	$(MAKE) PROFILE=pi1
 
-build/tests/numerics: tools/tests/numerics.cpp transformer.hpp Makefile
+build/tests/numerics: $(NUMERICS_SOURCE) $(CORE_HEADERS) Makefile
 	mkdir -p $(dir $@)
-	$(CXX) -std=c++17 -O2 -Wall -Wextra -Wpedantic -DTRANSFORMER_USE_DOUBLE tools/tests/numerics.cpp -o $@
+	$(CXX) -std=c++17 -O2 -Wall -Wextra -Wpedantic -DTRANSFORMER_USE_DOUBLE $(NUMERICS_SOURCE) -o $@
 
 test: $(TARGET) build/tests/numerics
 	python3 tools/tests/datasets.py

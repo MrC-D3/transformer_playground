@@ -1,4 +1,4 @@
-#include "../../transformer.hpp"
+#include "../classification.hpp"
 
 #include <cstdlib>
 #include <iostream>
@@ -72,26 +72,26 @@ struct Workspace {
 };
 
 struct Model {
-    CharacterEmbedding embedding{128, 16};
+    TokenEmbedding embedding{128, 16};
     EncoderStack encoder;
     LinearClassifier classifier{16, 2};
     explicit Model(std::size_t heads = 1) : encoder(16, 20, heads) {}
 
-    double loss(const std::string& word, std::size_t target, Workspace& work) const {
-        embedding.forwardWithClassificationToken(word, work.encoder.first.input);
+    double loss(const TokenSequence& tokens, std::size_t target, Workspace& work) const {
+        embedding.forwardWithPrefixToken(tokens, work.encoder.first.input);
         work.positions.add(work.encoder.first.input);
         return classifier.crossEntropyLossUsingClassificationToken(
             encoder.forward(work.encoder), target, work.classifier);
     }
-    double train(const std::string& word, std::size_t target, Scalar rate, Workspace& work) {
-        embedding.forwardWithClassificationToken(word, work.encoder.first.input);
+    double train(const TokenSequence& tokens, std::size_t target, Scalar rate, Workspace& work) {
+        embedding.forwardWithPrefixToken(tokens, work.encoder.first.input);
         work.positions.add(work.encoder.first.input);
         const Matrix& encoded = encoder.forward(work.encoder);
         double result = 0;
         classifier.trainUsingClassificationToken(
             encoded, target, rate, result, work.classifier, work.gradient);
         const Matrix& gradient = encoder.backward(work.encoder, work.gradient, rate, work.gradients);
-        embedding.backwardWithClassificationToken(word, gradient, rate, work.embeddingGradient);
+        embedding.backwardWithPrefixToken(tokens, gradient, rate, work.embeddingGradient);
         return result;
     }
     std::string save() const {
@@ -154,16 +154,16 @@ void testGradients(std::size_t heads) {
     Model model(heads);
     Workspace work;
     const Snapshot before(model.save());
-    const std::string word = "mamma"; // Repeated characters must accumulate gradients.
+    const TokenSequence tokens = {109, 97, 109, 109, 97}; // Repeated IDs accumulate gradients.
     constexpr double rate = 0.001, epsilon = 1e-5;
-    model.train(word, 1, rate, work);
+    model.train(tokens, 1, rate, work);
     const Snapshot after(model.save());
     require(before.slots.size() == after.slots.size(), "parameter count changed");
     for (std::size_t parameter = 0; parameter < before.slots.size(); ++parameter) {
         Model plus(heads), minus(heads);
         plus.load(before.perturbed(parameter, epsilon));
         minus.load(before.perturbed(parameter, -epsilon));
-        const double numerical = (plus.loss(word, 1, work) - minus.loss(word, 1, work)) / (2 * epsilon);
+        const double numerical = (plus.loss(tokens, 1, work) - minus.loss(tokens, 1, work)) / (2 * epsilon);
         const double analytical = (before.value(parameter) - after.value(parameter)) / rate;
         close(analytical, numerical, 2e-5);
     }
@@ -173,25 +173,68 @@ void testGradients(std::size_t heads) {
 void testBufferReuse(std::size_t heads) {
     Model model(heads);
     Workspace work;
-    const std::vector<std::string> words = {"a", "mamma", "zz", "lunghezzavariabile"};
-    model.train(words.back(), 1, Scalar(0.001), work);
+    const std::vector<TokenSequence> sequences = {
+        {1}, {109, 97, 109, 109, 97}, {2, 2}, {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17}
+    };
+    model.train(sequences.back(), 1, Scalar(0.001), work);
     const std::size_t previous = allocations;
     countAllocations = true;
     for (int step = 0; step < 20; ++step) {
-        for (const auto& word : words) model.train(word, 1, Scalar(0.001), work);
+        for (const auto& tokens : sequences) model.train(tokens, 1, Scalar(0.001), work);
     }
     countAllocations = false;
     require(allocations == previous, "training allocated after warmup");
     const auto saved = model.save();
     Model loaded(heads);
     loaded.load(saved);
-    close(loaded.loss("mamma", 1, work), model.loss("mamma", 1, work));
+    close(loaded.loss(sequences[1], 1, work), model.loss(sequences[1], 1, work));
     std::cout << "Buffer reuse (heads=" << heads << "): zero allocations after warmup; checkpoint round-trip OK\n";
+}
+
+void testGenericTokenEmbedding() {
+    TokenEmbedding embedding(300, 3);
+    const TokenSequence tokens = {257, 3, 257};
+    Matrix before, after, scratch, gradient(tokens.size(), 3);
+    embedding.forward(tokens, before);
+    for (std::size_t column = 0; column < 3; ++column) {
+        close(before[0][column], before[2][column]);
+        gradient[0][column] = Scalar(1);
+        gradient[1][column] = Scalar(2);
+        gradient[2][column] = Scalar(3);
+    }
+    embedding.backward(tokens, gradient, Scalar(0.1), scratch);
+    embedding.forward(tokens, after);
+    for (std::size_t column = 0; column < 3; ++column) {
+        close(after[0][column], before[0][column] - Scalar(0.4));
+        close(after[1][column], before[1][column] - Scalar(0.2));
+        close(after[2][column], after[0][column]);
+    }
+    embedding.forwardWithPrefixToken(tokens, before);
+    gradient.resize(tokens.size() + 1, 3);
+    gradient.zero();
+    gradient[0][0] = Scalar(2);
+    embedding.backwardWithPrefixToken(tokens, gradient, Scalar(0.1), scratch);
+    embedding.forwardWithPrefixToken(tokens, after);
+    close(after[0][0], before[0][0] - Scalar(0.2));
+    for (std::size_t row = 1; row < before.rows(); ++row)
+        for (std::size_t column = 0; column < before.cols(); ++column)
+            close(after[row][column], before[row][column]);
+
+    bool rejected = false;
+    try { embedding.forward({300}, after); }
+    catch (const std::out_of_range&) { rejected = true; }
+    require(rejected, "out-of-vocabulary token accepted");
+    rejected = false;
+    try { embedding.backwardWithPrefixToken(tokens, Matrix(1, 3), Scalar(0.1), scratch); }
+    catch (const std::invalid_argument&) { rejected = true; }
+    require(rejected, "invalid embedding gradient shape accepted");
+    std::cout << "Generic token embedding: vocabulary >128, repeated IDs and prefix update OK\n";
 }
 
 int main() {
     try {
         testProducts();
+        testGenericTokenEmbedding();
         for (std::size_t heads : {1, 2}) {
             testGradients(heads);
             testBufferReuse(heads);
